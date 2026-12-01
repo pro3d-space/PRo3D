@@ -82,7 +82,8 @@ let hardcoded () =
             preTransform     = Trafo3d.Identity
             patchHierarchies = 
                     Seq.delay (fun _ -> 
-                        System.IO.Directory.GetDirectories(@"C:\pro3ddata\HERA\Workshop2\OPC\Dimorphos_DRACO1\Dimorphos_DRACO1") 
+                        System.IO.Directory.GetDirectories(@"C:\pro3ddata\Dimorphos_DRACO1") 
+                      //  System.IO.Directory.GetDirectories(@"C:\pro3ddata\HERA\Workshop2\OPC\Dimorphos_DRACO1\Dimorphos_DRACO1") 
                     )
             boundingBox      = Box3d.Parse("[[-89.180763245, -87.157432556, -56.789569855], [87.699211121, 86.719993591, 58.670009613]]") 
             near             = 0.1
