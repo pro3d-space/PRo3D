@@ -16,6 +16,7 @@ Aardvark.UI.Giraffe
 Aardvark.UI.Primitives
       
 Adaptify.Core
+Adaptify.MSBuild
 
 Aardium
 
@@ -23,3 +24,5 @@ Aardvark.GeoSpatial.Opc
 Aardvark.PixImage.Pfim
 
 OPCViewer.Base
+
+BitMiracle.LibTiff.NET    
