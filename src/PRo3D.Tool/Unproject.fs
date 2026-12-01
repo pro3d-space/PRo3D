@@ -181,51 +181,73 @@ let private formatDuration (seconds : float) =
     elif t.TotalMinutes >= 1.0 then sprintf "%dm %02ds" t.Minutes t.Seconds
     else sprintf "%ds" t.Seconds
 
-/// Rows done, hits, misses, elapsed and time left, for a run over thousands of rows.
-/// On a terminal it is one line rewritten in place a few times a second; redirected to a file
-/// it is a plain line every 10 %, since a log full of carriage returns is unreadable.
+/// Rows done, hits, no-hits, other failures, elapsed and time left, for a run over thousands
+/// of rows. On a terminal it is one line rewritten in place a few times a second; redirected to
+/// a file it is a plain line every 10 %, since a log full of carriage returns is unreadable.
 ///
 /// The estimate is pessimistic early on: the first rays page kd-trees in from disk, later
-/// ones reuse them. It is withheld until 1 % of the rows (and 2 s) are done.
+/// ones reuse them. It is withheld until 1 % of the rows and 2 s are done.
 type private Progress(total : int) =
     let sw = Diagnostics.Stopwatch.StartNew()
     let interactive = not Console.IsOutputRedirected
-    let mutable lastDrawMs = Int64.MinValue
+    // a draw is due when this much time has passed; the first row draws at once
+    let interval = 250L
+    let mutable lastDrawMs = -interval
     let mutable lastDecile = 0
     let mutable lastWidth = 0
+    // where the cursor was left after the last draw; if it moved, someone logged in between
+    let mutable lastCursor = None
 
-    let text (finished : int) (hits : int) (misses : int) =
+    let tryCursor () =
+        try Some (Console.CursorLeft, Console.CursorTop) with _ -> None
+
+    // a line longer than the console wraps, and `\r` then only returns to its last row
+    let fit (line : string) =
+        let width = try Console.WindowWidth - 1 with _ -> 0
+        if width > 10 && line.Length > width then line.Substring(0, width) else line
+
+    let text (finished : int) (hits : int) (noHits : int) (failed : int) =
         let elapsed = sw.Elapsed.TotalSeconds
         let percent = if total = 0 then 100.0 else 100.0 * float finished / float total
         let eta =
             if finished >= total then ""
             elif finished >= max 1 (total / 100) && elapsed >= 2.0 then
                 sprintf ", ~%s left" (formatDuration (elapsed / float finished * float (total - finished)))
-            else ", estimating time left..."
-        sprintf "[unproject] %d / %d rows (%.1f%%), %d hit, %d missed, %s elapsed%s"
-            finished total percent hits misses (formatDuration elapsed) eta
+            else ", estimating..."
+        sprintf "[unproject] %d/%d (%.1f%%), %d hit, %d no-hit%s, %s%s"
+            finished total percent hits noHits
+            (if failed > 0 then sprintf ", %d failed" failed else "")
+            (formatDuration elapsed) eta
 
     let draw (line : string) =
         if interactive then
-            // pad over the remains of a longer previous line
-            Console.Write("\r" + line.PadRight lastWidth)
+            let line = fit line
+            match lastCursor, tryCursor () with
+            | Some last, Some now when last <> now ->
+                // a log line was written after ours: keep it, start the progress below it
+                if fst now <> 0 then Console.WriteLine()
+                Console.Write line
+            | _ ->
+                // pad over the remains of a longer previous line
+                Console.Write("\r" + line.PadRight lastWidth)
             lastWidth <- line.Length
+            lastCursor <- tryCursor ()
         else Console.WriteLine line
 
-    member _.Update(finished : int, hits : int, misses : int) =
+    member _.Update(finished : int, hits : int, noHits : int, failed : int) =
         if interactive then
             let now = sw.ElapsedMilliseconds
-            if now - lastDrawMs >= 250L then
+            if now - lastDrawMs >= interval then
                 lastDrawMs <- now
-                draw (text finished hits misses)
+                draw (text finished hits noHits failed)
         else
             let decile = if total = 0 then 10 else finished * 10 / total
             if decile > lastDecile && finished < total then
                 lastDecile <- decile
-                draw (text finished hits misses)
+                draw (text finished hits noHits failed)
 
-    member _.Finish(hits : int, misses : int) =
-        draw (text total hits misses)
+    member _.Finish(hits : int, noHits : int, failed : int) =
+        draw (text total hits noHits failed)
         if interactive then Console.WriteLine()
 
 /// Per-status tally of the rows that did not resolve, for one summary at the end instead of
@@ -235,7 +257,8 @@ type private StatusTally =
         mutable count : int
         /// the first few line numbers, to find the rows in the input
         lines    : List<int>
-        /// the first few distinct reasons
+        /// distinct reasons: the first few for `no-hit` (each names its own pixel), all of them
+        /// otherwise (one per failing image, so bounded by the image count)
         messages : List<string>
     }
 
@@ -251,7 +274,8 @@ let private tally (tallies : Dictionary<string, StatusTally>) (status : string) 
             t
     t.count <- t.count + 1
     if t.lines.Count < maxExamples then t.lines.Add line
-    if t.messages.Count < maxExamples && not (t.messages.Contains message) then t.messages.Add message
+    if (status <> "no-hit" || t.messages.Count < maxExamples) && not (t.messages.Contains message) then
+        t.messages.Add message
 
 // ---------------------------------------------------------------------------------------
 // options
@@ -409,6 +433,7 @@ let run (o : UnprojectOptions) : int =
     let mutable cache = HashMap.empty
     let mutable failures = 0
     let mutable hits = 0
+    let mutable noHits = 0
     let tallies = Dictionary<string, StatusTally>()
     let progress = Progress(rows.Length)
 
@@ -446,9 +471,10 @@ let run (o : UnprojectOptions) : int =
         |> List.mapi (fun i row ->
             let out = resolveRow row
             if out.status = "ok" then hits <- hits + 1
-            progress.Update(i + 1, hits, i + 1 - hits)
+            elif out.status = "no-hit" then noHits <- noHits + 1
+            progress.Update(i + 1, hits, noHits, failures)
             out)
-    progress.Finish(hits, rows.Length - hits)
+    progress.Finish(hits, noHits, failures)
 
     // the rows that did not resolve, by status; the table's `status` column has every one
     for KeyValue(status, t) in tallies do
@@ -456,7 +482,7 @@ let run (o : UnprojectOptions) : int =
             t.count status
             (t.lines |> Seq.map string |> String.concat ", ")
             (if t.count > t.lines.Count then ", ..." else "")
-        for m in t.messages do Log.warn "[unproject]   e.g. %s" m
+        for m in t.messages do Log.warn "[unproject]   %s" m
 
     writeTable outPath header outputs
     let ok = hits
