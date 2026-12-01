@@ -116,6 +116,27 @@ and with an OPC that carries per-vertex layers, the same rows gain them:
 `no-hit` means the ray missed the body — a real answer about a pixel off the limb, not an error,
 and it does not fail the run. `no-image`, `no-pointing` and `bad-input` do.
 
+## Progress and run log
+
+A long input is not logged row by row. While the rays are cast, one status line shows how far
+the run is:
+
+```
+[unproject] 12345 / 50000 rows (24.7%), 9870 hit, 2475 missed, 1m 05s elapsed, ~3m 20s left
+```
+
+On a terminal the line updates in place a few times a second; when the output is redirected to a
+file it is written once per 10 %. The time left is shown once 1 % of the rows are done, and is
+high at first: the first rays load the shape model's kd-trees from disk, later ones reuse them.
+
+The rows that did not resolve are summarised once at the end, per status, with the first line
+numbers and reasons; every row's own status is in the `status` column of the output:
+
+```
+[unproject] 2475 row(s) no-hit, first at line(s) 2, 3, 9, 14, 15, ...
+[unproject]   e.g. pixel (5, 5) of ASP_..._NIR1_0.tif does not meet the surface
+```
+
 ### Attributes
 
 Where the OPC ships per-vertex `*.aara` layers (see [VertexAttributes.md](./VertexAttributes.md))
