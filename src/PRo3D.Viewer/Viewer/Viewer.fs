@@ -3244,7 +3244,7 @@ module ViewerApp =
             | ViewerAction.SaveScene _
             | ViewerAction.SaveAs _                          -> Some "scene file"
             | ViewerAction.AnnotationExportMessage _         -> Some "exporting annotations"
-            | ViewerAction.PolygonImportMessage (PolygonImportAction.ImportFiles _) -> Some "importing polygons"
+            | ViewerAction.PolygonImportMessage (PolygonImportAction.ImportFiles _) -> Some "importing polygons and points"
             | ViewerAction.DrawingMessage
                 (DrawingAction.ColorByCategoryMessage
                     ColorByCategoryAction.ResampleSurface)   -> Some "sampling surface"

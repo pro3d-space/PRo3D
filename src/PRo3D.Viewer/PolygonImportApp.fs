@@ -134,7 +134,7 @@ module PolygonImportApp =
                         PolygonCsvImporter.build rs.up.value rs.north.value rs.planet frame cast sky options parsed.polygons
                     match built.annotations with
                     | [] ->
-                        annotations, sprintf "%s: no polygons (%d rows skipped, see log)" fileName parsed.warnings.Length
+                        annotations, sprintf "%s: no polygons or points (%d rows skipped, see log)" fileName parsed.warnings.Length
                     | imported ->
                         let group, flat, lookup = PolygonCsvImporter.toGroup fileName imported
                         let annotations =
@@ -142,8 +142,14 @@ module PolygonImportApp =
                                 rootGroup    = { annotations.rootGroup with subNodes = annotations.rootGroup.subNodes |> IndexList.add group }
                                 groupsLookup = HashMap.union annotations.groupsLookup lookup
                                 flat         = HashMap.union annotations.flat flat }
+                        let points = parsed.polygons |> List.sumBy (fun p -> if PolygonCsvImporter.isPoint p then 1 else 0)
+                        let counts =
+                            match imported.Length - points, points with
+                            | polygons, 0 -> sprintf "%d polygons" polygons
+                            | 0, points   -> sprintf "%d points" points
+                            | polygons, points -> sprintf "%d polygons, %d points" polygons points
                         let text =
-                            sprintf "%s: %d polygons%s%s%s%s%s" fileName imported.Length frameNote
+                            sprintf "%s: %s%s%s%s%s%s" fileName counts frameNote
                                 (if parsed.warnings.IsEmpty then "" else sprintf ", %d rows/polygons skipped (see log)" parsed.warnings.Length)
                                 (if built.missedVertices > 0 then sprintf ", %d vertices missed the surface and were left in place" built.missedVertices else "")
                                 (if built.missedSamples > 0 then sprintf ", %d in-between points missed the surface and were left out" built.missedSamples else "")
@@ -165,7 +171,7 @@ module PolygonImportApp =
     // ---------------------------------------------------------------- view
 
     let private jsOpenPolygonCsv =
-        "top.aardvark.dialog.showOpenDialog({title:'Import polygons (CSV)', filters: [{ name: 'Polygon tables', extensions: ['csv', 'txt', 'tsv']}, { name: 'All files', extensions: ['*']}], properties: ['openFile', 'multiSelections']}).then(result => {top.aardvark.processEvent('__ID__', 'onchoose', result.filePaths);});"
+        "top.aardvark.dialog.showOpenDialog({title:'Import polygons and points (CSV)', filters: [{ name: 'Polygon and point tables', extensions: ['csv', 'txt', 'tsv']}, { name: 'All files', extensions: ['*']}], properties: ['openFile', 'multiSelections']}).then(result => {top.aardvark.processEvent('__ID__', 'onchoose', result.filePaths);});"
 
     /// Tick box and label on one line, with a tooltip on the label. The label is a plain
     /// span (iconCheckBox is an icon, not an <input>, so an HTML <label> cannot target it);
@@ -204,11 +210,11 @@ module PolygonImportApp =
             div [ clazz "ui inverted segment"; style "min-width:420px; max-width:520px; padding:0; margin:0" ] [
                 div [ clazz "ui inverted header"
                       style "margin:0; padding:12px; border-bottom:1px solid rgba(255,255,255,0.15)" ] [
-                    text "Import polygons (CSV)"
+                    text "Import polygons and points (CSV)"
                 ]
                 div [ style "padding:10px 12px" ] [
                     div [ style "opacity:0.8; padding-bottom:8px" ] [
-                        text "One row per vertex: polygon_id, x, y, z in metres, body-fixed frame of the scene. See docs/PolygonCsvImport.md."
+                        text "One row per vertex: polygon_id, x, y, z in metres, body-fixed frame of the scene. An id with one row, or a file with only x, y, z, gives points. See docs/PolygonCsvImport.md."
                     ]
                     checkBox "Snap vertices to the surface"
                         "Move every vertex onto the active surfaces along the sky (local up, as the Sky projection): nearer hit of the ray down and the ray up."

@@ -56,10 +56,48 @@ let private parsing =
             Expect.equal r.polygons.Head.vertices.Length 3 "ring opened"
         }
 
-        test "fewer than 3 vertices and bad numbers are skipped with a warning" {
+        test "two vertices and bad numbers are skipped with a warning" {
             let r = parse "id,x,y,z\na,0,0,0\na,1,0,0\nb,0,0,0\nb,1,0,0\nb,nope,0,0\nb,1,1,0\n"
             Expect.equal (ids r) [ "b" ] "only b survives"
             Expect.equal r.warnings.Length 2 "bad row + short polygon"
+        }
+
+        test "an id with a single row is a point, next to polygons" {
+            let r = parse "id,x,y,z\na,0,0,0\na,1,0,0\na,1,1,0\np,5,5,5\n"
+            Expect.equal (ids r) [ "a"; "p" ] "both kept"
+            Expect.equal (r.polygons |> List.map PolygonCsvImporter.isPoint) [ false; true ] "p is a point"
+            Expect.isEmpty r.warnings "clean"
+        }
+
+        test "no id column: every row is a point, labelled by an index column" {
+            // a plain list of surface points, as unproject writes them
+            let r = parse "index,x_m,y_m,z_m\n1,10.5,-20.25,300.0\n2,-30.0,40.75,250.5\n3,0.0,0.0,280.0\n"
+            Expect.equal r.polygons.Length 3 "three points"
+            Expect.isTrue (r.polygons |> List.forall PolygonCsvImporter.isPoint) "all points"
+            Expect.equal (r.polygons |> List.map (fun p -> p.label)) [ "1"; "2"; "3" ] "label from index"
+            Expect.equal r.polygons.[1].vertices.[0] (V3d(-30.0, 40.75, 250.5)) "coordinates"
+            Expect.isEmpty r.warnings "clean"
+        }
+
+        test "no id column: equal names do not merge, a label column wins" {
+            let r = parse "point,label,x,y,z\nq,first,0,0,0\nq,,1,0,0\n"
+            Expect.equal r.polygons.Length 2 "two points"
+            Expect.equal (r.polygons |> List.map (fun p -> p.label)) [ "first"; "q" ] "label, else the name"
+        }
+
+        test "headerless x,y,z is one point per row" {
+            let r = parse "1,2,3\n4,5,6\n"
+            Expect.equal (r.polygons |> List.map (fun p -> p.vertices)) [ [| V3d(1, 2, 3) |]; [| V3d(4, 5, 6) |] ] "points"
+        }
+
+        test "raw unproject output without an id: ok rows become points, others skipped" {
+            let r =
+                parse "image,x,y,status,x_m,y_m,z_m\n\
+                       img.tif,320,256,ok,10,0,0\n\
+                       img.tif,5,5,no-hit,,,\n\
+                       img.tif,321,256,ok,0,10,0\n"
+            Expect.equal (r.polygons |> List.map (fun p -> p.vertices)) [ [| V3d(10, 0, 0) |]; [| V3d(0, 10, 0) |] ] "metres"
+            Expect.equal r.warnings.Length 1 "the no-hit row"
         }
 
         test "label, colour (hex and Aardvark format, quoted) and group columns" {
@@ -191,6 +229,24 @@ let private annotations =
             Expect.equal node.subNodes.Count 1 "one sub-group"
             Expect.equal flat.Count 2 "both leaves"
             Expect.equal (lookup |> HashMap.tryFind (snd anns.[1]).key) (Some "g") "lookup to sub-group"
+        }
+
+        test "a point becomes a point annotation: snapped, never draped, no dip & strike" {
+            let pt : PolygonCsvImporter.PolygonRecord =
+                { id = "p"; vertices = [| V3d(150, 0, 0) |]; label = "p"; color = None; group = "" }
+            let options =
+                { PolygonCsvImporter.ImportOptions.initial with snapVertices = true; drapeEdges = true; dipAndStrike = true }
+            let built = PolygonCsvImporter.build V3d.ZAxis V3d.YAxis Planet.None None (sphereCast 100.0) PolygonCsvImporter.Sky.radial options [ pt ]
+            let a = first built
+            Expect.equal a.geometry Geometry.Point "point"
+            Expect.equal a.projection Projection.Linear "not draped"
+            Expect.equal a.points.Count 1 "one point"
+            Expect.equal a.segments.Count 0 "no segments"
+            Expect.floatClose Accuracy.medium a.points.[0].Length 100.0 "snapped onto the sphere"
+            Expect.equal (a.modelTrafo.Forward.TransformPos V3d.Zero) a.points.[0] "modelTrafo at the point"
+            Expect.isNone a.dnsResults "no plane fit"
+            Expect.isSome a.results "results computed"
+            Expect.equal a.text "p" "label"
         }
     ]
 
