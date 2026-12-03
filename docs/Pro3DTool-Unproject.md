@@ -134,7 +134,7 @@ the run is:
   rays load the shape model's kd-trees from disk, later ones reuse them.
 
 The rows that did not resolve are summarised once at the end, per status, with the first line
-numbers and the reasons — every distinct reason for a failure, the first five for `no-hit`. Every
+numbers and the reasons — every distinct reason for `no-image` and `no-pointing` (one per image), the first five for `no-hit` and `bad-input`. Every
 row's own status is in the `status` column of the output:
 
 ```

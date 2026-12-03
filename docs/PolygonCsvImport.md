@@ -96,9 +96,12 @@ edges were sampled coarser. The individual reasons are in the log, prefixed
 - **Separator** — tab, semicolon, comma or whitespace, detected from the first data row
   (in that order of preference). Values containing the separator can be put in double
   quotes: `"Crater, rim"`.
-- **Header** — optional. A first row whose 2nd–4th cells are not all numbers is a header.
+- **Header** — optional. A first row of exactly three numbers, or of four or more cells whose
+  2nd–4th are numbers, is data; any other first row is a header.
 - **Without a header** the columns are positional: `id, x, y, z` (more columns are ignored),
-  or `x, y, z` — exactly three columns — for one point per row.
+  or `x, y, z` — exactly three columns — for one point per row. In a headerless `id, x, y, z`
+  file an id with a single row is skipped, not a point: a point cloud such as
+  `x, y, z, intensity` would otherwise be read with x as the id and every point misplaced.
 - Blank lines and lines starting with `#` are ignored.
 
 ### Columns (with a header)
@@ -128,10 +131,14 @@ Every other column is ignored.
   in its `color` column). It is used for both outline and fill.
 - **Group** puts the polygon into a sub-group of that name inside the file's group. Slashes
   are not interpreted: `A/B` is one sub-group named `A/B`.
-- **Points** — an id with one row is a point; without an id column, every row is a point,
-  and rows are never merged, whatever the point name column says. Points take label, colour
-  and group like polygons; *Snap vertices to the surface* moves them, while in-between points
-  and dip & strike do not apply. A file may mix polygons and points.
+- **Points** — an id with exactly one row in the file is a point; without an id column, every
+  row is a point, and rows are never merged, whatever the point name column says (the notice
+  then says that no id column was found — a misspelt id column ends up here too). Points take
+  label, colour and group like polygons; *Snap vertices to the surface* moves them, while
+  in-between points and dip & strike do not apply. A file may mix polygons and points.
+- **A polygon that lost rows stays a polygon**: if skipped rows (`no-hit`, bad numbers) leave
+  an id of several rows with one or two usable vertices, it is skipped with a warning, not
+  turned into a point.
 
 ### What is skipped
 
@@ -143,6 +150,8 @@ Skipped rows and polygons never abort the import; they are logged and counted in
 | x, y or z not a number (or NaN/∞) | row skipped |
 | `status` present and not `ok` | row skipped |
 | id with exactly 2 vertices (neither a point nor a polygon) | skipped |
+| id of several rows left with fewer than 3 usable vertices | skipped (not a point) |
+| single-row id in a headerless `id, x, y, z` file | skipped (not a point) |
 | no x/y/z column in the header | **whole file** not imported |
 
 ### Files that are already in this format

@@ -98,6 +98,30 @@ let private parsing =
                        img.tif,321,256,ok,0,10,0\n"
             Expect.equal (r.polygons |> List.map (fun p -> p.vertices)) [ [| V3d(10, 0, 0) |]; [| V3d(0, 10, 0) |] ] "metres"
             Expect.equal r.warnings.Length 1 "the no-hit row"
+            Expect.isTrue r.noIdColumn "the notice says why every row is a point"
+        }
+
+        test "with an id column, a point-name column does not replace the polygon label" {
+            let r = parse "polygon_id,point,x,y,z\na,1,0,0,0\na,2,1,0,0\na,3,1,1,0\n"
+            Expect.equal r.polygons.Head.label "a" "label is the id, not the first point number"
+            Expect.isFalse r.noIdColumn "id column found"
+        }
+
+        test "a polygon left with one usable row is skipped, not turned into a point" {
+            let r =
+                parse "image,x,y,polygon_id,status,x_m,y_m,z_m\n\
+                       a.tif,1,1,p,ok,0,0,0\n\
+                       a.tif,2,1,p,no-hit,,,\n\
+                       a.tif,2,2,p,no-hit,,,\n\
+                       a.tif,1,2,p,no-hit,,,\n"
+            Expect.isEmpty r.polygons "no stray point at a corner"
+            Expect.equal r.warnings.Length 4 "three no-hit rows + the polygon"
+        }
+
+        test "headerless rows of four numbers give no points (a point cloud x,y,z,intensity)" {
+            let r = parse "1,2,3,0.5\n4,5,6,0.7\n7,8,9,0.1\n"
+            Expect.isEmpty r.polygons "not read as id = x"
+            Expect.equal r.warnings.Length 3 "each single-row id skipped"
         }
 
         test "label, colour (hex and Aardvark format, quoted) and group columns" {

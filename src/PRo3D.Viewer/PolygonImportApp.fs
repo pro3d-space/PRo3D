@@ -148,6 +148,11 @@ module PolygonImportApp =
                             | polygons, 0 -> sprintf "%d polygons" polygons
                             | 0, points   -> sprintf "%d points" points
                             | polygons, points -> sprintf "%d polygons, %d points" polygons points
+                        // a misspelt id column lands here too: say why every row is a point
+                        let counts =
+                            if parsed.noIdColumn then
+                                counts + " (no id column (polygon_id, polygon, id, key, name) found, so every row is a point)"
+                            else counts
                         let text =
                             sprintf "%s: %s%s%s%s%s%s" fileName counts frameNote
                                 (if parsed.warnings.IsEmpty then "" else sprintf ", %d rows/polygons skipped (see log)" parsed.warnings.Length)

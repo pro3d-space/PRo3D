@@ -45,6 +45,9 @@ module PolygonCsvImporter =
         polygons : list<PolygonRecord>
         /// rows or polygons that were left out, and why; for the log and the notice
         warnings : list<string>
+        /// the header has no id column, so every row became a point; worth saying in the
+        /// notice, since a misspelt id column ends up here too
+        noIdColumn : bool
     }
 
     // ---------------------------------------------------------------- tokenising
@@ -133,16 +136,20 @@ module PolygonCsvImporter =
         image  : Option<int>
         /// without an id column: a per-row name, the point's label when there is no label
         name   : Option<int>
+        /// an id with a single row is a point. Off for headerless id,x,y,z: there a point
+        /// cloud `x,y,z,intensity` would be read as id = x, every row a misplaced point
+        singleRowIsPoint : bool
     }
 
     /// Without a header: id, x, y, z.
     let private positional = {
         id = Some 0; x = 1; y = 2; z = 3
         order = None; label = None; color = None; group = None; status = None; image = None; name = None
+        singleRowIsPoint = false
     }
 
     /// Without a header and only three columns: x, y, z, one point per row.
-    let private positionalPoints = { positional with id = None; x = 0; y = 1; z = 2 }
+    let private positionalPoints = { positional with id = None; x = 0; y = 1; z = 2; singleRowIsPoint = true }
 
     /// Column lookup by header name, case-insensitive; the first candidate present wins.
     /// `x_m` beats `x` because unproject output carries both, and there `x` is the pixel.
@@ -162,7 +169,9 @@ module PolygonCsvImporter =
                 group  = find [ "group"; "grouppath"; "groupname" ]
                 status = find [ "status" ]
                 image  = find [ "image" ]
-                name   = find [ "index"; "point_id"; "point"; "point_name" ]
+                // only without an id column: with one, the label falls back to the id
+                name   = if idCol.IsNone then find [ "index"; "point_id"; "point"; "point_name" ] else None
+                singleRowIsPoint = true
             }
         | _ ->
             Result.Error "no x/y/z columns (x, y, z or x_m, y_m, z_m)"
@@ -178,23 +187,28 @@ module PolygonCsvImporter =
         let order = List<string>()
         let byId = Dictionary<string, List<float * int * V3d>>()
         let meta = Dictionary<string, string * Option<C4b> * string>()
+        // rows per id in the file, skipped ones included: an id left with one usable row of
+        // several is a broken polygon, not a point
+        let rowsPerId = Dictionary<string, int>()
 
         for (lineNo, line) in rows do
             let cells = splitLine sep line
+            // with an image column, polygon p in image a and p in image b are two polygons;
+            // without an id column the row is a point of its own
+            let id =
+                match cols.id with
+                | None -> sprintf "line %d" lineNo
+                | Some idCol ->
+                    match cell cells idCol, optCell cells cols.image with
+                    | "", _ -> ""
+                    | id, "" -> id
+                    | id, image -> sprintf "%s @ %s" id image
+            if id <> "" then
+                rowsPerId.[id] <- (match rowsPerId.TryGetValue id with | true, n -> n + 1 | _ -> 1)
             let status = optCell cells cols.status
             if status <> "" && not (String.Equals(status, "ok", StringComparison.OrdinalIgnoreCase)) then
                 warnings.Add(sprintf "line %d: status '%s', skipped" lineNo status)
             else
-                // with an image column, polygon p in image a and p in image b are two polygons;
-                // without an id column the row is a point of its own
-                let id =
-                    match cols.id with
-                    | None -> sprintf "line %d" lineNo
-                    | Some idCol ->
-                        match cell cells idCol, optCell cells cols.image with
-                        | "", _ -> ""
-                        | id, "" -> id
-                        | id, image -> sprintf "%s @ %s" id image
                 match id, tryFloat (cell cells cols.x), tryFloat (cell cells cols.y), tryFloat (cell cells cols.z) with
                 | "", _, _, _ -> warnings.Add(sprintf "line %d: no polygon id, skipped" lineNo)
                 | id, Some x, Some y, Some z ->
@@ -231,15 +245,23 @@ module PolygonCsvImporter =
                     let pts =
                         if pts.Length > 3 && pts.[0] = pts.[pts.Length - 1] then pts.[.. pts.Length - 2]
                         else pts
-                    // one vertex is a point; two are neither a point nor a polygon
-                    if pts.Length = 2 then
-                        warnings.Add(sprintf "polygon '%s': 2 vertices, a polygon needs at least 3 (a point 1), skipped" id)
-                        None
-                    else
+                    let rows = match rowsPerId.TryGetValue id with | true, n -> n | _ -> pts.Length
+                    let record () =
                         Some { id = id; vertices = pts; label = (if label = "" then id else label); color = color; group = group }
+                    // a point is an id of exactly one row; anything else needs 3 vertices
+                    if pts.Length >= 3 then record ()
+                    elif pts.Length = 1 && rows = 1 && cols.singleRowIsPoint then record ()
+                    else
+                        if rows > pts.Length then
+                            warnings.Add(sprintf "polygon '%s': %d of its %d rows usable, needs at least 3, skipped" id pts.Length rows)
+                        elif pts.Length = 1 then
+                            warnings.Add(sprintf "polygon '%s': 1 vertex, needs at least 3 (a headerless id,x,y,z file gives no points), skipped" id)
+                        else
+                            warnings.Add(sprintf "polygon '%s': 2 vertices, a polygon needs at least 3 (a point 1), skipped" id)
+                        None
                 | _ -> None)
 
-        { polygons = polygons; warnings = warnings |> Seq.toList }
+        { polygons = polygons; warnings = warnings |> Seq.toList; noIdColumn = cols.id.IsNone }
 
     /// Reads the lines of a polygon CSV. Rows that cannot be used are skipped and listed
     /// in `warnings`; a missing x/y/z column fails the whole file.

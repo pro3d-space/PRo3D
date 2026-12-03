@@ -257,8 +257,8 @@ type private StatusTally =
         mutable count : int
         /// the first few line numbers, to find the rows in the input
         lines    : List<int>
-        /// distinct reasons: the first few for `no-hit` (each names its own pixel), all of them
-        /// otherwise (one per failing image, so bounded by the image count)
+        /// distinct reasons: all of them for `no-image` and `no-pointing` (one per failing image,
+        /// so bounded by the image count), the first few otherwise (each names its own row)
         messages : List<string>
     }
 
@@ -274,7 +274,7 @@ let private tally (tallies : Dictionary<string, StatusTally>) (status : string) 
             t
     t.count <- t.count + 1
     if t.lines.Count < maxExamples then t.lines.Add line
-    if (status <> "no-hit" || t.messages.Count < maxExamples) && not (t.messages.Contains message) then
+    if (status = "no-image" || status = "no-pointing" || t.messages.Count < maxExamples) && not (t.messages.Contains message) then
         t.messages.Add message
 
 // ---------------------------------------------------------------------------------------
