@@ -12,12 +12,13 @@ open PRo3D.Base.Annotation
 
 open FSharp.Data.Adaptive
 
-/// Polygons from a plain CSV of body-fixed vertices, one row per vertex. See
+/// Polygons and points from a plain CSV of body-fixed vertices, one row per vertex. See
 /// docs/PolygonCsvImport.md for the format; in short:
 ///
 ///     polygon_id,x,y,z[,label,color,group]
 ///
-/// Rows sharing a `polygon_id` form one polygon, vertices in row order. The same reader
+/// Rows sharing a `polygon_id` form one polygon, vertices in row order; an id with a single
+/// row is a point. A file without an id column (`x,y,z` only) is one point per row. The same reader
 /// takes PRo3D's own per-point CSV export (`key`, `pointIndex`, `x`/`y`/`z`) and the
 /// output of `pro3d-tool unproject` (`x_m`/`y_m`/`z_m`, `status`), so image coordinates
 /// reach the viewer by running unproject first.
@@ -26,7 +27,8 @@ open FSharp.Data.Adaptive
 /// tested without a viewer or an OPC.
 module PolygonCsvImporter =
 
-    /// One polygon as read from the file, before it becomes an annotation.
+    /// One polygon as read from the file, before it becomes an annotation; with a single
+    /// vertex it is a point (`isPoint`).
     type PolygonRecord = {
         id       : string
         vertices : V3d[]
@@ -35,10 +37,17 @@ module PolygonCsvImporter =
         group    : string
     }
 
+    /// A record with one vertex becomes a point annotation, with three or more a polygon.
+    let isPoint (r : PolygonRecord) = r.vertices.Length = 1
+
     type ParseResult = {
+        /// polygons and points, in the order of their first row
         polygons : list<PolygonRecord>
         /// rows or polygons that were left out, and why; for the log and the notice
         warnings : list<string>
+        /// the header has no id column, so every row became a point; worth saying in the
+        /// notice, since a misspelt id column ends up here too
+        noIdColumn : bool
     }
 
     // ---------------------------------------------------------------- tokenising
@@ -113,7 +122,8 @@ module PolygonCsvImporter =
     // ---------------------------------------------------------------- columns
 
     type private Columns = {
-        id     : int
+        /// `None`: no id column, every row is a point of its own
+        id     : Option<int>
         x      : int
         y      : int
         z      : int
@@ -124,34 +134,45 @@ module PolygonCsvImporter =
         status : Option<int>
         /// unproject output: the image a pixel was picked in; part of the polygon key
         image  : Option<int>
+        /// without an id column: a per-row name, the point's label when there is no label
+        name   : Option<int>
+        /// an id with a single row is a point. Off for headerless id,x,y,z: there a point
+        /// cloud `x,y,z,intensity` would be read as id = x, every row a misplaced point
+        singleRowIsPoint : bool
     }
 
     /// Without a header: id, x, y, z.
     let private positional = {
-        id = 0; x = 1; y = 2; z = 3
-        order = None; label = None; color = None; group = None; status = None; image = None
+        id = Some 0; x = 1; y = 2; z = 3
+        order = None; label = None; color = None; group = None; status = None; image = None; name = None
+        singleRowIsPoint = false
     }
+
+    /// Without a header and only three columns: x, y, z, one point per row.
+    let private positionalPoints = { positional with id = None; x = 0; y = 1; z = 2; singleRowIsPoint = true }
 
     /// Column lookup by header name, case-insensitive; the first candidate present wins.
     /// `x_m` beats `x` because unproject output carries both, and there `x` is the pixel.
+    /// Without an id column every row is a point.
     let private fromHeader (header : string[]) : Result<Columns, string> =
         let names = header |> Array.map (fun h -> h.Trim().ToLowerInvariant())
         let find (candidates : list<string>) =
             candidates |> List.tryPick (fun c -> names |> Array.tryFindIndex ((=) c))
         let idCol = find [ "polygon_id"; "polygon"; "id"; "key"; "name" ]
-        match idCol, find [ "x_m"; "x" ], find [ "y_m"; "y" ], find [ "z_m"; "z" ] with
-        | Some id, Some x, Some y, Some z ->
+        match find [ "x_m"; "x" ], find [ "y_m"; "y" ], find [ "z_m"; "z" ] with
+        | Some x, Some y, Some z ->
             Result.Ok {
-                id = id; x = x; y = y; z = z
+                id = idCol; x = x; y = y; z = z
                 order  = find [ "pointindex"; "point_index"; "vertex"; "vertex_index" ]
                 label  = find [ "label"; "text" ]
                 color  = find [ "colorhex"; "color"; "colour" ]
                 group  = find [ "group"; "grouppath"; "groupname" ]
                 status = find [ "status" ]
                 image  = find [ "image" ]
+                // only without an id column: with one, the label falls back to the id
+                name   = if idCol.IsNone then find [ "index"; "point_id"; "point"; "point_name" ] else None
+                singleRowIsPoint = true
             }
-        | None, _, _, _ ->
-            Result.Error "no polygon id column (polygon_id, polygon, id, key or name)"
         | _ ->
             Result.Error "no x/y/z columns (x, y, z or x_m, y_m, z_m)"
 
@@ -166,19 +187,28 @@ module PolygonCsvImporter =
         let order = List<string>()
         let byId = Dictionary<string, List<float * int * V3d>>()
         let meta = Dictionary<string, string * Option<C4b> * string>()
+        // rows per id in the file, skipped ones included: an id left with one usable row of
+        // several is a broken polygon, not a point
+        let rowsPerId = Dictionary<string, int>()
 
         for (lineNo, line) in rows do
             let cells = splitLine sep line
+            // with an image column, polygon p in image a and p in image b are two polygons;
+            // without an id column the row is a point of its own
+            let id =
+                match cols.id with
+                | None -> sprintf "line %d" lineNo
+                | Some idCol ->
+                    match cell cells idCol, optCell cells cols.image with
+                    | "", _ -> ""
+                    | id, "" -> id
+                    | id, image -> sprintf "%s @ %s" id image
+            if id <> "" then
+                rowsPerId.[id] <- (match rowsPerId.TryGetValue id with | true, n -> n + 1 | _ -> 1)
             let status = optCell cells cols.status
             if status <> "" && not (String.Equals(status, "ok", StringComparison.OrdinalIgnoreCase)) then
                 warnings.Add(sprintf "line %d: status '%s', skipped" lineNo status)
             else
-                // with an image column, polygon p in image a and p in image b are two polygons
-                let id =
-                    match cell cells cols.id, optCell cells cols.image with
-                    | "", _ -> ""
-                    | id, "" -> id
-                    | id, image -> sprintf "%s @ %s" id image
                 match id, tryFloat (cell cells cols.x), tryFloat (cell cells cols.y), tryFloat (cell cells cols.z) with
                 | "", _, _, _ -> warnings.Add(sprintf "line %d: no polygon id, skipped" lineNo)
                 | id, Some x, Some y, Some z ->
@@ -194,7 +224,11 @@ module PolygonCsvImporter =
                         vs.Add((sortKey, lineNo, V3d(x, y, z)))
                         byId.[id] <- vs
                         let color = optCell cells cols.color |> tryParseColor
-                        meta.[id] <- (optCell cells cols.label, color, optCell cells cols.group)
+                        let label =
+                            match optCell cells cols.label with
+                            | "" -> optCell cells cols.name
+                            | l -> l
+                        meta.[id] <- (label, color, optCell cells cols.group)
                 | _ -> warnings.Add(sprintf "line %d: x/y/z not numbers, skipped" lineNo)
 
         let polygons =
@@ -211,17 +245,26 @@ module PolygonCsvImporter =
                     let pts =
                         if pts.Length > 3 && pts.[0] = pts.[pts.Length - 1] then pts.[.. pts.Length - 2]
                         else pts
-                    if pts.Length < 3 then
-                        warnings.Add(sprintf "polygon '%s': %d vertices, needs at least 3, skipped" id pts.Length)
-                        None
-                    else
+                    let rows = match rowsPerId.TryGetValue id with | true, n -> n | _ -> pts.Length
+                    let record () =
                         Some { id = id; vertices = pts; label = (if label = "" then id else label); color = color; group = group }
+                    // a point is an id of exactly one row; anything else needs 3 vertices
+                    if pts.Length >= 3 then record ()
+                    elif pts.Length = 1 && rows = 1 && cols.singleRowIsPoint then record ()
+                    else
+                        if rows > pts.Length then
+                            warnings.Add(sprintf "polygon '%s': %d of its %d rows usable, needs at least 3, skipped" id pts.Length rows)
+                        elif pts.Length = 1 then
+                            warnings.Add(sprintf "polygon '%s': 1 vertex, needs at least 3 (a headerless id,x,y,z file gives no points), skipped" id)
+                        else
+                            warnings.Add(sprintf "polygon '%s': 2 vertices, a polygon needs at least 3 (a point 1), skipped" id)
+                        None
                 | _ -> None)
 
-        { polygons = polygons; warnings = warnings |> Seq.toList }
+        { polygons = polygons; warnings = warnings |> Seq.toList; noIdColumn = cols.id.IsNone }
 
     /// Reads the lines of a polygon CSV. Rows that cannot be used are skipped and listed
-    /// in `warnings`; a missing id/x/y/z column fails the whole file.
+    /// in `warnings`; a missing x/y/z column fails the whole file.
     let parseLines (lines : seq<string>) : Result<ParseResult, string> =
         let data =
             lines
@@ -233,13 +276,15 @@ module PolygonCsvImporter =
         | Some (_, firstLine) ->
             let sep = detectSeparator firstLine
             let first = splitLine sep firstLine
-            // a header is a first row whose 2nd..4th cells are not all numbers
-            let hasHeader =
-                first.Length < 4 || (first.[1..3] |> Array.exists (tryFloat >> Option.isNone))
-            if hasHeader then
-                fromHeader first |> Result.map (fun cols -> readRows sep cols data.[1..])
-            else
+            let numbers (cells : string[]) = cells |> Array.forall (tryFloat >> Option.isSome)
+            // no header: three numbers are x,y,z (points), four or more cells id,x,y,z; a
+            // first row that is neither is the header
+            if first.Length = 3 && numbers first then
+                Result.Ok (readRows sep positionalPoints data)
+            elif first.Length >= 4 && numbers first.[1..3] then
                 Result.Ok (readRows sep positional data)
+            else
+                fromHeader first |> Result.map (fun cols -> readRows sep cols data.[1..])
 
     let parseFile (path : string) : Result<ParseResult, string> =
         try parseLines (File.ReadLines path)
@@ -314,6 +359,20 @@ module PolygonCsvImporter =
     // ---------------------------------------------------------------- annotations
 
     let defaultColor = C4b(255uy, 200uy, 0uy, 255uy)
+
+    /// A point annotation, stored like a drawn one: the single point, `modelTrafo` the
+    /// translation to it.
+    let toPointAnnotation (up : V3d) (north : V3d) (planet : Planet) (poly : PolygonRecord) : Annotation =
+        let color = { c = poly.color |> Option.defaultValue defaultColor }
+        let p = poly.vertices.[0]
+        let a =
+            { Annotation.make Projection.Linear None Geometry.Point None color Annotation.Initial.thickness "" with
+                points     = IndexList.single p
+                modelTrafo = Trafo3d.Translation p
+                fillColor  = color
+                text       = poly.label
+                showText   = false }
+        { a with results = Some (Calculations.calculateAnnotationResults a up north planet) }
 
     /// A closed polygon annotation, stored like a drawn one: first vertex repeated at the
     /// end, linear projection, no segments.
@@ -426,9 +485,11 @@ module PolygonCsvImporter =
             polygons
             |> List.map (fun p ->
                 let a =
-                    if options.drapeEdges then toDrapedAnnotation up north planet spacingFor sample p
-                    else toAnnotation up north planet p
-                p.group, withDipAndStrike { a with referenceSystem = frame })
+                    // a point has no edges to drape and no plane to fit
+                    if isPoint p then toPointAnnotation up north planet p
+                    elif options.drapeEdges then withDipAndStrike (toDrapedAnnotation up north planet spacingFor sample p)
+                    else withDipAndStrike (toAnnotation up north planet p)
+                p.group, { a with referenceSystem = frame })
         { annotations = annotations; missedVertices = missedVertices; missedSamples = missedSamples
           coarsenedEdges = coarsenedEdges }
 

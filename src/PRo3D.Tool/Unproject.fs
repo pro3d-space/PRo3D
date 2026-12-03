@@ -172,6 +172,112 @@ let writeTable (path : string) (header : string[]) (rows : OutputRow list) =
             |> List.toArray
         w.WriteLine(String.Join(delimiter, Array.concat [ padded; geometryCells; attributeCells ]))
 // ---------------------------------------------------------------------------------------
+// progress
+// ---------------------------------------------------------------------------------------
+
+let private formatDuration (seconds : float) =
+    let t = TimeSpan.FromSeconds(max 0.0 seconds)
+    if t.TotalHours >= 1.0 then sprintf "%dh %02dm" (int t.TotalHours) t.Minutes
+    elif t.TotalMinutes >= 1.0 then sprintf "%dm %02ds" t.Minutes t.Seconds
+    else sprintf "%ds" t.Seconds
+
+/// Rows done, hits, no-hits, other failures, elapsed and time left, for a run over thousands
+/// of rows. On a terminal it is one line rewritten in place a few times a second; redirected to
+/// a file it is a plain line every 10 %, since a log full of carriage returns is unreadable.
+///
+/// The estimate is pessimistic early on: the first rays page kd-trees in from disk, later
+/// ones reuse them. It is withheld until 1 % of the rows and 2 s are done.
+type private Progress(total : int) =
+    let sw = Diagnostics.Stopwatch.StartNew()
+    let interactive = not Console.IsOutputRedirected
+    // a draw is due when this much time has passed; the first row draws at once
+    let interval = 250L
+    let mutable lastDrawMs = -interval
+    let mutable lastDecile = 0
+    let mutable lastWidth = 0
+    // where the cursor was left after the last draw; if it moved, someone logged in between
+    let mutable lastCursor = None
+
+    let tryCursor () =
+        try Some (Console.CursorLeft, Console.CursorTop) with _ -> None
+
+    // a line longer than the console wraps, and `\r` then only returns to its last row
+    let fit (line : string) =
+        let width = try Console.WindowWidth - 1 with _ -> 0
+        if width > 10 && line.Length > width then line.Substring(0, width) else line
+
+    let text (finished : int) (hits : int) (noHits : int) (failed : int) =
+        let elapsed = sw.Elapsed.TotalSeconds
+        let percent = if total = 0 then 100.0 else 100.0 * float finished / float total
+        let eta =
+            if finished >= total then ""
+            elif finished >= max 1 (total / 100) && elapsed >= 2.0 then
+                sprintf ", ~%s left" (formatDuration (elapsed / float finished * float (total - finished)))
+            else ", estimating..."
+        sprintf "[unproject] %d/%d (%.1f%%), %d hit, %d no-hit%s, %s%s"
+            finished total percent hits noHits
+            (if failed > 0 then sprintf ", %d failed" failed else "")
+            (formatDuration elapsed) eta
+
+    let draw (line : string) =
+        if interactive then
+            let line = fit line
+            match lastCursor, tryCursor () with
+            | Some last, Some now when last <> now ->
+                // a log line was written after ours: keep it, start the progress below it
+                if fst now <> 0 then Console.WriteLine()
+                Console.Write line
+            | _ ->
+                // pad over the remains of a longer previous line
+                Console.Write("\r" + line.PadRight lastWidth)
+            lastWidth <- line.Length
+            lastCursor <- tryCursor ()
+        else Console.WriteLine line
+
+    member _.Update(finished : int, hits : int, noHits : int, failed : int) =
+        if interactive then
+            let now = sw.ElapsedMilliseconds
+            if now - lastDrawMs >= interval then
+                lastDrawMs <- now
+                draw (text finished hits noHits failed)
+        else
+            let decile = if total = 0 then 10 else finished * 10 / total
+            if decile > lastDecile && finished < total then
+                lastDecile <- decile
+                draw (text finished hits noHits failed)
+
+    member _.Finish(hits : int, noHits : int, failed : int) =
+        draw (text total hits noHits failed)
+        if interactive then Console.WriteLine()
+
+/// Per-status tally of the rows that did not resolve, for one summary at the end instead of
+/// a line per row: a run of thousands of off-limb pixels would otherwise bury everything else.
+type private StatusTally =
+    {
+        mutable count : int
+        /// the first few line numbers, to find the rows in the input
+        lines    : List<int>
+        /// distinct reasons: all of them for `no-image` and `no-pointing` (one per failing image,
+        /// so bounded by the image count), the first few otherwise (each names its own row)
+        messages : List<string>
+    }
+
+let private maxExamples = 5
+
+let private tally (tallies : Dictionary<string, StatusTally>) (status : string) (line : int) (message : string) =
+    let t =
+        match tallies.TryGetValue status with
+        | true, t -> t
+        | _ ->
+            let t = { count = 0; lines = List<int>(); messages = List<string>() }
+            tallies.[status] <- t
+            t
+    t.count <- t.count + 1
+    if t.lines.Count < maxExamples then t.lines.Add line
+    if (status = "no-image" || status = "no-pointing" || t.messages.Count < maxExamples) && not (t.messages.Contains message) then
+        t.messages.Add message
+
+// ---------------------------------------------------------------------------------------
 // options
 // ---------------------------------------------------------------------------------------
 
@@ -326,12 +432,14 @@ let run (o : UnprojectOptions) : int =
 
     let mutable cache = HashMap.empty
     let mutable failures = 0
+    let mutable hits = 0
+    let mutable noHits = 0
+    let tallies = Dictionary<string, StatusTally>()
+    let progress = Progress(rows.Length)
 
-    let outputs =
-        rows
-        |> List.map (fun row ->
+    let resolveRow (row : InputRow) =
             let report status message =
-                Log.warn "[unproject] line %d: %s" row.line message
+                tally tallies status row.line message
                 // A pixel that misses the body is a legitimate answer -- it says the feature is
                 // off the limb. Only an input or resolution problem makes the run fail.
                 if status <> "no-hit" then failures <- failures + 1
@@ -356,10 +464,28 @@ let run (o : UnprojectOptions) : int =
                       position = Some hit.position
                       lonLatAlt = planet |> Option.bind (fun p -> CooTransformation.tryGetLatLonAlt p hit.position)
                       range = Some (Vec.length (hit.position - ray.Origin))
-                      attributes = HeadlessPicking.sampleAttributes patchInfos hit })
+                      attributes = HeadlessPicking.sampleAttributes patchInfos hit }
+
+    let outputs =
+        rows
+        |> List.mapi (fun i row ->
+            let out = resolveRow row
+            if out.status = "ok" then hits <- hits + 1
+            elif out.status = "no-hit" then noHits <- noHits + 1
+            progress.Update(i + 1, hits, noHits, failures)
+            out)
+    progress.Finish(hits, noHits, failures)
+
+    // the rows that did not resolve, by status; the table's `status` column has every one
+    for KeyValue(status, t) in tallies do
+        Log.warn "[unproject] %d row(s) %s, first at line(s) %s%s"
+            t.count status
+            (t.lines |> Seq.map string |> String.concat ", ")
+            (if t.count > t.lines.Count then ", ..." else "")
+        for m in t.messages do Log.warn "[unproject]   %s" m
 
     writeTable outPath header outputs
-    let ok = outputs |> List.filter (fun r -> r.status = "ok") |> List.length
+    let ok = hits
 
     if ok > 0 && outputs |> List.forall (fun r -> r.attributes.IsEmpty) then
         Log.warn "[unproject] this OPC carries no per-vertex attribute layers, so there are no"

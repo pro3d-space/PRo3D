@@ -23,6 +23,16 @@ Each `polygon_id` becomes one closed polygon annotation. Optionally, every verte
 **snapped onto the surface** that is loaded in the scene, and the edges get
 **sky-projected in-between points** so they follow the surface like a drawn polygon.
 
+The same import reads **points**: an id with a single row becomes a point annotation, and a
+file **without an id column** is one point per row — a plain list of coordinates, such as
+the surface points that came out of `pro3d-tool unproject`:
+
+```
+index,x_m,y_m,z_m
+1,10.500,-20.250,300.000
+2,-30.000,40.750,250.500
+```
+
 Polygons drawn in **image coordinates** (pixel x/y in an instrument image) are imported by
 converting them to body-fixed coordinates with
 [`pro3d-tool unproject`](./Pro3DTool-Unproject.md) first. The unproject output is a
@@ -47,7 +57,7 @@ the surface* they barely move, since unproject already put them on that same mod
 ## Using it
 
 1. Load the surface (OPC or mesh) the polygons belong to.
-2. Menu → **Extras** → **Import Polygons (\*.csv)...** opens the import window:
+2. Menu → **Extras** → **Import Polygons / Points (\*.csv)...** opens the import window:
 
    | Option | Off (default) | On |
    |---|---|---|
@@ -61,7 +71,7 @@ the surface* they barely move, since unproject already put them on that same mod
    in the Annotations tree, named `<file> (<count>)`, collapsed.
 4. **Undo** (Ctrl+Z) takes the whole import back — all files of one *Choose files...* at once.
 
-A short notice reports per file how many polygons arrived, how many rows were skipped, how
+A short notice reports per file how many polygons and points arrived, how many rows were skipped, how
 many vertices missed the surface, how many in-between points were left out and how many long
 edges were sampled coarser. The individual reasons are in the log, prefixed
 `[PolygonImport]`.
@@ -86,8 +96,12 @@ edges were sampled coarser. The individual reasons are in the log, prefixed
 - **Separator** — tab, semicolon, comma or whitespace, detected from the first data row
   (in that order of preference). Values containing the separator can be put in double
   quotes: `"Crater, rim"`.
-- **Header** — optional. A first row whose 2nd–4th cells are not all numbers is a header.
-- **Without a header** the columns are positional: `id, x, y, z` (more columns are ignored).
+- **Header** — optional. A first row of exactly three numbers, or of four or more cells whose
+  2nd–4th are numbers, is data; any other first row is a header.
+- **Without a header** the columns are positional: `id, x, y, z` (more columns are ignored),
+  or `x, y, z` — exactly three columns — for one point per row. In a headerless `id, x, y, z`
+  file an id with a single row is skipped, not a point: a point cloud such as
+  `x, y, z, intensity` would otherwise be read with x as the id and every point misplaced.
 - Blank lines and lines starting with `#` are ignored.
 
 ### Columns (with a header)
@@ -96,10 +110,11 @@ Names are matched case-insensitively; the first name listed that is present is u
 
 | Meaning | Column names | Required |
 |---|---|---|
-| polygon id | `polygon_id`, `polygon`, `id`, `key`, `name` | **yes** |
+| polygon id | `polygon_id`, `polygon`, `id`, `key`, `name` | no — without it, every row is a point |
 | x / y / z | `x_m`/`y_m`/`z_m`, else `x`/`y`/`z` | **yes** |
 | vertex order | `pointIndex`, `point_index`, `vertex`, `vertex_index` | no — row order otherwise |
 | label | `label`, `text` | no — the id otherwise |
+| point name (no id column only) | `index`, `point_id`, `point`, `point_name` | no — the label of a point without a `label`; else `line N` |
 | colour | `colorHex`, `color`, `colour` | no — orange otherwise |
 | group | `group`, `groupPath`, `groupName` | no |
 | status | `status` | no — rows whose status is not `ok` are skipped |
@@ -116,6 +131,14 @@ Every other column is ignored.
   in its `color` column). It is used for both outline and fill.
 - **Group** puts the polygon into a sub-group of that name inside the file's group. Slashes
   are not interpreted: `A/B` is one sub-group named `A/B`.
+- **Points** — an id with exactly one row in the file is a point; without an id column, every
+  row is a point, and rows are never merged, whatever the point name column says (the notice
+  then says that no id column was found — a misspelt id column ends up here too). Points take
+  label, colour and group like polygons; *Snap vertices to the surface* moves them, while
+  in-between points and dip & strike do not apply. A file may mix polygons and points.
+- **A polygon that lost rows stays a polygon**: if skipped rows (`no-hit`, bad numbers) leave
+  an id of several rows with one or two usable vertices, it is skipped with a warning, not
+  turned into a point.
 
 ### What is skipped
 
@@ -126,17 +149,21 @@ Skipped rows and polygons never abort the import; they are logged and counted in
 | empty id | row skipped |
 | x, y or z not a number (or NaN/∞) | row skipped |
 | `status` present and not `ok` | row skipped |
-| polygon with fewer than 3 vertices | polygon skipped |
-| no id or no x/y/z column in the header | **whole file** not imported |
+| id with exactly 2 vertices (neither a point nor a polygon) | skipped |
+| id of several rows left with fewer than 3 usable vertices | skipped (not a point) |
+| single-row id in a headerless `id, x, y, z` file | skipped (not a point) |
+| no x/y/z column in the header | **whole file** not imported |
 
 ### Files that are already in this format
 
 - **PRo3D's own CSV export**, one record per point with *Cartesian* coordinates
   ([AnnotationExport.md](./AnnotationExport.md)): `key` is the id, `pointIndex` the order,
   `color` the colour, `groupPath` the group. Exported polygons therefore reimport as
-  polygons. (Exported polylines also come back as polygons — the importer has no geometry
-  column.)
-- **`pro3d-tool unproject` output** — see below.
+  polygons and exported points as points. (Exported polylines with three or more points
+  come back as polygons — the importer has no geometry column.)
+- **`pro3d-tool unproject` output** — see below. With a `polygon_id` column it gives
+  polygons; without one, every row whose `status` is `ok` becomes a point, so a plain list of
+  picked pixels imports as is.
 
 ## From image coordinates
 
@@ -251,7 +278,7 @@ dotnet run --project src\Tests -- --filter "all.all tests.polygonCsvImport"
 
 ## Known limitations
 
-- **Polygons only** — no polylines or points.
+- **Polygons and points only** — no polylines.
 - **No frame selection** — coordinates must already be in the scene's body-fixed frame.
 - **No in-viewer image-coordinate import** — use `pro3d-tool unproject` first.
 - **One spacing for all edges** — no adaptive sampling by curvature.

@@ -798,7 +798,7 @@ module Gui =
                                         // opens the import window, which has the options and the file dialog
                                         div [ clazz "ui item";
                                             onClick (fun _ -> PolygonImportMessage PolygonImportAction.ShowImportWindow) ] [
-                                            text "Import Polygons (*.csv)..."
+                                            text "Import Polygons / Points (*.csv)..."
                                         ]
 
                                         let jsImportTraverseDialog = "top.aardvark.dialog.showOpenDialog({title:'Import Traverse files' , filters: [{ name: 'Traverses (*.json)', extensions: ['json']},], properties: ['openFile', 'multiSelections']}).then(result => {top.aardvark.processEvent('__ID__', 'onchoose', result.filePaths);});"
