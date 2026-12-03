@@ -1,5 +1,5 @@
 import { test, expect, Page } from "@playwright/test";
-import { launchPro3d, Pro3d, config, imageRow, firstImage, loaderGone, surfaceShadersReady } from "../src/pro3d";
+import { launchPro3d, Pro3d, config, imageRow, firstImage, liveShot, surfaceShadersReady } from "../src/pro3d";
 import { diffPng, litFraction } from "../src/image";
 import * as fs from "fs";
 import * as path from "path";
@@ -34,13 +34,13 @@ const image = () =>
  *  can spot it) and shows lit 3D content, then for two stable frames */
 async function settled(page: Page, name: string): Promise<Buffer> {
     const started = Date.now();
-    let shot = await page.screenshot();
+    let { shot, ready } = await liveShot(page, () => page.screenshot());
     while (
-        (!(await loaderGone(page)) || litFraction(shot) < 0.003) &&
+        (!ready || litFraction(shot) < 0.003) &&
         Date.now() - started < 600_000
     ) {
         await page.waitForTimeout(3000);
-        shot = await page.screenshot();
+        ({ shot, ready } = await liveShot(page, () => page.screenshot()));
     }
     expect(
         litFraction(shot),

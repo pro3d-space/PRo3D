@@ -1,5 +1,5 @@
 import { test, expect, Page } from "@playwright/test";
-import { launchPro3d, Pro3d, imageRow, loaderGone, surfaceShadersReady } from "../src/pro3d";
+import { launchPro3d, Pro3d, imageRow, liveShot, surfaceShadersReady } from "../src/pro3d";
 import { clickTool, pick, tool } from "../src/drawing";
 import { diffPng, litFraction } from "../src/image";
 import * as fs from "fs";
@@ -60,10 +60,10 @@ test.afterAll(async () => {
 async function settled(render: Page, name: string): Promise<Buffer> {
     const shoot = () => render.screenshot();
     const started = Date.now();
-    let shot = await shoot();
-    while ((!(await loaderGone(render)) || litFraction(shot) < 0.003) && Date.now() - started < 600_000) {
+    let { shot, ready } = await liveShot(render, shoot);
+    while ((!ready || litFraction(shot) < 0.003) && Date.now() - started < 600_000) {
         await render.waitForTimeout(3000);
-        shot = await shoot();
+        ({ shot, ready } = await liveShot(render, shoot));
     }
     let prev = shot;
     for (let i = 0; i < 60; i++) {

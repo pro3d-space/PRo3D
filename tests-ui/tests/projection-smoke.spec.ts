@@ -1,5 +1,5 @@
 import { test, expect, Page } from "@playwright/test";
-import { launchPro3d, Pro3d, config, imageRow, loaderGone, surfaceShadersReady } from "../src/pro3d";
+import { launchPro3d, Pro3d, config, imageRow, liveShot, surfaceShadersReady } from "../src/pro3d";
 import { diffPng, litFraction } from "../src/image";
 import * as fs from "fs";
 import * as path from "path";
@@ -38,15 +38,15 @@ test.afterAll(async () => {
  *  consecutive near-identical frames so LoD streaming has settled */
 async function stableScreenshot(page: Page, name: string): Promise<Buffer> {
     const started = Date.now();
-    let shot = await page.screenshot();
+    let { shot, ready } = await liveShot(page, () => page.screenshot());
     // loaderGone: the boot screen is a DOM overlay over the render control and
     // is styled like the viewer, so only its absence tells us a frame arrived
     while (
-        (!(await loaderGone(page)) || litFraction(shot) < 0.003) &&
+        (!ready || litFraction(shot) < 0.003) &&
         Date.now() - started < 600_000
     ) {
         await page.waitForTimeout(3000);
-        shot = await page.screenshot();
+        ({ shot, ready } = await liveShot(page, () => page.screenshot()));
     }
     expect(
         litFraction(shot),

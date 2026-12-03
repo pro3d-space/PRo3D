@@ -1,5 +1,5 @@
 import { expect, Page, BrowserContext } from "@playwright/test";
-import { Pro3d, derivedScene, launchPro3d, loaderGone, surfaceShadersReady } from "./pro3d";
+import { Pro3d, derivedScene, launchPro3d, liveShot, surfaceShadersReady } from "./pro3d";
 import { diffPng, litFraction } from "./image";
 import * as fs from "fs";
 
@@ -91,14 +91,15 @@ export async function settled(
     save: (name: string, png: Buffer) => void
 ): Promise<Buffer> {
     const started = Date.now();
-    const loading = async (b: Buffer) =>
-        !(await loaderGone(page)) || litFraction(b) < 0.003 || splashFraction(b) > 0.002;
-    let shot = await page.screenshot();
-    while ((await loading(shot)) && Date.now() - started < 420_000) {
+    const loading = (ready: boolean, b: Buffer) =>
+        !ready || litFraction(b) < 0.003 || splashFraction(b) > 0.002;
+    let { shot, ready } = await liveShot(page, () => page.screenshot());
+    while (loading(ready, shot) && Date.now() - started < 420_000) {
         await page.waitForTimeout(3000);
-        shot = await page.screenshot();
+        ({ shot, ready } = await liveShot(page, () => page.screenshot()));
     }
     const waited = Math.round((Date.now() - started) / 1000);
+    expect(ready, `render control still on its boot screen after ${waited}s (${name})`).toBe(true);
     expect(splashFraction(shot), `still on the loading splash after ${waited}s (${name})`)
         .toBeLessThanOrEqual(0.002);
     expect(litFraction(shot), `render view still empty after ${waited}s (${name})`)
