@@ -320,18 +320,8 @@ module ViewerUtils =
                         let! preTransform = surf.preTransform
                         let! flipZ = surf.transformation.flipZ
                         let! sketchFab = surf.transformation.isSketchFab
-                        if flipZ then 
-                            return Trafo3d.Scale(1.0, 1.0, -1.0) * (fullTrafo * preTransform)
-                        else if sketchFab then
-                            // TODO https://github.com/pro3d-space/PRo3D/issues/117
-                            // i'm not sure whether swithcYZTrafo is the right one here. Firstly, i think we should change the naming (also in the UI).
-                            // Secondly, do we need this as a third option: 
-                            //return Trafo3d.FromOrthoNormalBasis(V3d.IOO,-V3d.OIO,-V3d.OOI)
-                            // this was here before:
-                            return Sg.switchYZTrafo
-                        else
-                            return (fullTrafo * preTransform)
-                            //return Trafo3d.Scale(scaleFactor) * (fullTrafo * preTransform)
+                        // the one composition picking uses as well
+                        return SurfaceTransformations.compose flipZ sketchFab fullTrafo preTransform
                     }
 
                 let pickable = 
@@ -652,18 +642,8 @@ module ViewerUtils =
                             let! preTransform = surf.preTransform
                             let! flipZ = surf.transformation.flipZ
                             let! sketchFab = surf.transformation.isSketchFab
-                            if flipZ then 
-                                return Trafo3d.Scale(1.0, 1.0, -1.0) * (fullTrafo * preTransform)
-                            else if sketchFab then
-                                // TODO https://github.com/pro3d-space/PRo3D/issues/117
-                                // i'm not sure whether swithcYZTrafo is the right one here. Firstly, i think we should change the naming (also in the UI).
-                                // Secondly, do we need this as a third option: 
-                                //return Trafo3d.FromOrthoNormalBasis(V3d.IOO,-V3d.OIO,-V3d.OOI)
-                                // this was here before:
-                                return Sg.switchYZTrafo
-                            else
-                                return (fullTrafo * preTransform)
-                                //return Trafo3d.Scale(scaleFactor) * (fullTrafo * preTransform)
+                            // the one composition picking uses as well
+                            return SurfaceTransformations.compose flipZ sketchFab fullTrafo preTransform
                         }
             
                 let test =             

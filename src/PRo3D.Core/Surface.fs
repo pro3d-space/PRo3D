@@ -59,6 +59,22 @@ module SurfaceTransformations =
         
         originTrafo * rot * originTrafo.Inverse * refSysRotation.Inverse * trans * refSysRotation * spiceTrafo
     
+    /// A surface's OPC (global) space to world space, as the surface is rendered. `Trafo3d`'s
+    /// `a * b` applies `a` first: with flip Z the mirror comes first, then `fullTrafo`, then
+    /// `preTransform`. Rendering, the shadow pass and picking (boxes placed with `.Forward`,
+    /// the ray taken into the KdTree's space with `.Backward`) all go through this, so what is
+    /// picked is what is drawn. Picking used to compose its own forward and backward by hand,
+    /// and with flip Z they were not inverse to each other nor equal to the rendered one.
+    let compose (flipZ : bool) (isSketchFab : bool) (fullTrafo : Trafo3d) (preTransform : Trafo3d) =
+        if flipZ then
+            Trafo3d.Scale(1.0, 1.0, -1.0) * (fullTrafo * preTransform)
+        elif isSketchFab then
+            // TODO https://github.com/pro3d-space/PRo3D/issues/117 - whether switchYZTrafo is
+            // the right trafo here is open; it ignores fullTrafo and preTransform
+            Sg.switchYZTrafo
+        else
+            fullTrafo * preTransform
+
     let fullTrafo (surf : aval<AdaptiveSurface>) (observedSystem : aval<SpiceReferenceSystem>) (observerSystem: aval<ObserverSystem>) (refsys : AdaptiveReferenceSystem) = 
         adaptive {
             let! s = surf
@@ -274,9 +290,10 @@ type KdTreeHitInfo = {
 module SurfaceIntersection =
 
     /// OPC space (the space of the KdTree boxes and of `LazyKdTree.affine`'s output) to
-    /// world space, for one surface. The forward direction is the one
-    /// `doKdTreeIntersection` places its boxes with, so a query that walks the patch
-    /// grids directly puts the surface where picking finds it.
+    /// world space, for one surface: the rendered placement (`SurfaceTransformations.compose`).
+    /// Picking places its boxes with its forward and takes the ray into the KdTree's space with
+    /// its backward, so a query that walks the patch grids directly puts the surface where
+    /// picking finds it and where it is drawn.
     let surfaceTrafo
         (surf           : Surface)
         (refSys         : ReferenceSystem)
@@ -289,13 +306,7 @@ module SurfaceIntersection =
             | _ -> None, None
 
         let fullTrafo = TransformationApp.fullTrafo' surf.transformation refSys observedSystem observerSystem
-
-        if surf.transformation.flipZ then
-            surf.preTransform * fullTrafo * Trafo3d.Scale(1.0, 1.0, -1.0)
-        else if surf.transformation.isSketchFab then
-            Sg.switchYZTrafo
-        else
-            surf.preTransform * fullTrafo
+        SurfaceTransformations.compose surf.transformation.flipZ surf.transformation.isSketchFab fullTrafo surf.preTransform
 
     /// Ray parameter where the ray enters the box (slab test); negative when the origin is
     /// inside or the box lies behind. Only orders boxes the ray is known to hit.
@@ -342,32 +353,13 @@ module SurfaceIntersection =
                 | Picking.KdTree kd ->
                     if kd.IsEmpty then Log.error "no kdtree loaded for %s" surf.name; None
                     else
-                        //if flipZ then
-                        //    return Trafo3d.Scale(scaleFactor) * Trafo3d.Scale(1.0, 1.0, -1.0) * (fullTrafo * preTransform)
-                        //else
-                        //    return Trafo3d.Scale(scaleFactor) * (fullTrafo * preTransform)
-                        let observedSystem, observerSystem =
-                            match observedSystem surf.guid, observerSystem with
-                            | Some observed, Some observer -> Some observed, Some observer
-                            | _ -> None, None
-
-                        let fullTrafo = TransformationApp.fullTrafo' surf.transformation refSys observedSystem observerSystem //SurfaceTransformations.fullTrafo' surf refSys
-                        // once per surface, not per box: the same for every patch
-                        let trafo =
-                            if surf.transformation.flipZ then
-                                Trafo3d.Scale(1.0, 1.0, -1.0).Forward * (fullTrafo.Forward * surf.preTransform.Forward)
-                            else if surf.transformation.isSketchFab then
-                                Sg.switchYZTrafo.Forward
-                            else
-                                (fullTrafo.Forward * surf.preTransform.Forward)
-                        let backward =
-                            if surf.transformation.flipZ then
-                                Trafo3d.Scale(1.0, 1.0, -1.0).Backward * surf.preTransform.Backward * fullTrafo.Backward
-                            else if surf.transformation.isSketchFab then
-                                Sg.switchYZTrafo.Backward
-                            else
-                                surf.preTransform.Backward * fullTrafo.Backward
-                        let localRay = r.Ray.Transformed(backward) |> FastRay3d
+                        // once per surface, not per box: the same for every patch. Boxes and ray
+                        // come from one trafo - the rendered one - so they are inverse to each
+                        // other and to what is drawn (they were composed apart, and with flip Z
+                        // the boxes were placed where the surface is not).
+                        let surfaceTrafo = surfaceTrafo surf refSys (observedSystem surf.guid) observerSystem
+                        let trafo = surfaceTrafo.Forward
+                        let localRay = r.Ray.Transformed(surfaceTrafo.Backward) |> FastRay3d
 
                         // the boxes the ray hits, front to back by where it enters them
                         let hitBoxes =

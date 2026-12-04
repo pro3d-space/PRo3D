@@ -48,6 +48,7 @@
     <Compile Include="DidymosProjectionSpiceTest.fs" />
     <None Include="RemoteApi.rest" />
     <Compile Include="TriangleSetTests.fs" />
+    <Compile Include="SurfacePickingTrafoTests.fs" />
     <Compile Include="FillInvariants.fs" />
     <Compile Include="RegionInvariants.fs" />
     <Compile Include="PolygonFillTests.fs" />
