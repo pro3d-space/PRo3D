@@ -45,6 +45,25 @@ type ResolvedImage =
 /// found empirically and are easy to lose in a copy.
 module InstrumentObservation =
 
+    /// Pixel size from the image file itself, for images delivered without the optional
+    /// `<image>.json` statistics sidecar (e.g. AFC images delivered with only the image and its `.mbi.json`).
+    /// A TIFF is read from its header alone; anything else is decoded once.
+    let tryReadImageSize (path : string) : Option<V2i> =
+        try
+            match Path.GetExtension(path).ToLowerInvariant() with
+            | ".tif" | ".tiff" ->
+                use tif = BitMiracle.LibTiff.Classic.Tiff.Open(path, "r")
+                if isNull tif then None
+                else
+                    let w = tif.GetField BitMiracle.LibTiff.Classic.TiffTag.IMAGEWIDTH
+                    let h = tif.GetField BitMiracle.LibTiff.Classic.TiffTag.IMAGELENGTH
+                    if isNull w || isNull h then None
+                    else Some (V2i(w.[0].ToInt(), h.[0].ToInt()))
+            | _ -> Some (PixImage.Load(path).Size)
+        with e ->
+            Log.warn "[InstrumentObservation] could not read the size of %s: %s" path e.Message
+            None
+
     /// Pick the image to project: the one named, else the first the folder yields that
     /// actually has an mbi sidecar behind it.
     let resolveImage (imageFolder : string) (imageFile : Option<string>) : Result<ResolvedImage, string> =
@@ -75,7 +94,7 @@ module InstrumentObservation =
                 let size =
                     match meta with
                     | _, Some m -> Some (V2i(m.image_width, m.image_height))
-                    | _ -> None
+                    | _ -> tryReadImageSize path
                 Ok { path = path; metadata = meta; mbi = mbi; spiceName = spiceName; size = size }
 
     /// Resolve which metakernel to load. Sidecars routinely name a version that is not on

@@ -107,6 +107,28 @@ let private addressingTests =
                     Expect.floatClose Accuracy.veryHigh back.Y p.Y "y"
         }
 
+        // Deliveries without the optional `<image>.json` (image and `.mbi.json` only)
+        // must still give the image size -- without it every row is `no-pointing`.
+        test "the image size is read from the image when there is no statistics sidecar" {
+            let dir = Path.Combine(Path.GetTempPath(), "unproject-size-" + string (Guid.NewGuid()))
+            Directory.CreateDirectory dir |> ignore
+            try
+                let tif = Path.Combine(dir, "wide.tiff")
+                match Aardvark.PixImage.LibTiff.Float32Writer.write tif 7 3 (Array.zeroCreate 21) with
+                | Result.Error e -> failtestf "could not write the test TIFF: %s" e
+                | Result.Ok () -> ()
+                Expect.equal (InstrumentObservation.tryReadImageSize tif) (Some (V2i(7, 3))) "TIFF: width x height from the header"
+
+                let png = Path.Combine(dir, "wide.png")
+                PixImage<byte>(Col.Format.Gray, V2i(5, 2)).Save png
+                Expect.equal (InstrumentObservation.tryReadImageSize png) (Some (V2i(5, 2))) "PNG"
+
+                Expect.isNone (InstrumentObservation.tryReadImageSize (Path.Combine(dir, "missing.tiff")))
+                    "a missing file is None, not an exception"
+            finally
+                try Directory.Delete(dir, true) with _ -> ()
+        }
+
         test "pixelRay and projectToPixel are inverse" {
             let size = V2i(640, 512)
             let cam = Synthetic.camera size
@@ -168,6 +190,26 @@ module private Data =
 
     let aspectImage = "ASP_000000_270323T060000_2B_NIR1_0.tif"
 
+    let private testDataRoot () =
+        firstExisting [ Environment.GetEnvironmentVariable "PRO3D_TEST_DATA"
+                        defaultArg (findUpwards "PRo3D.Resources.TestData") null ]
+
+    /// The simulated AFC-1 frames of Dimorphos (PRo3D#929: stored in the instrument's row
+    /// order) and the shape model v004 OPC they were rendered from.
+    let afcFrames () =
+        testDataRoot ()
+        |> Option.bind (fun r ->
+            let frames = Path.Combine(r, "HERA", "Dimorphos_opc", "AFC_2027-03-21")
+            let opc = Path.Combine(r, "HERA", "Dimorphos_opc", "Dimorphos_DRACO_V4", "Dimorphos_DRACO")
+            if Directory.Exists frames && Directory.Exists opc then Some (frames, opc) else None)
+
+    /// The lit renders: they fill the disk on a black sky, so their silhouette is the body's.
+    let afcSimFrames =
+        [ "AFC1_SIM_20270321_140000.png"
+          "AFC1_SIM_20270321_170000.png"
+          "AFC1_SIM_20270321_200000.png"
+          "AFC1_SIM_20270321_230000.png" ]
+
 /// Difference between two angles in degrees, the short way round the circle. The layer's
 /// longitude is interpolated across the 0/360 seam and can read past 360.
 /// How an OPC's `LonLatRad` layer encodes its first two channels. Older HERA exports store
@@ -209,6 +251,26 @@ let private angleDelta (a : float) (b : float) =
 
 let private crossCheck =
     testList "against the shape model" [
+
+        // Image and `.mbi.json` only, no `<image>.json`.
+        // No SPICE involved -- only that the image resolves with its size.
+        test "an AFC frame without its statistics sidecar still resolves with its size" {
+            match Data.afcFrames () with
+            | None -> skiptest "no AFC test frames: clone PRo3D.Resources.TestData and set PRO3D_TEST_DATA"
+            | Some (frameFolder, _) ->
+            let dir = Path.Combine(Path.GetTempPath(), "unproject-nojson-" + string (Guid.NewGuid()))
+            Directory.CreateDirectory dir |> ignore
+            try
+                let stem = "AFC1_SIM_20270321_200000"
+                for f in [ stem + ".png"; stem + ".mbi.json" ] do
+                    File.Copy(Path.Combine(frameFolder, f), Path.Combine(dir, f))
+                Expect.isFalse (File.Exists(Path.Combine(dir, stem + ".png.json"))) "no statistics sidecar"
+                match InstrumentObservation.resolveImage dir (Some (stem + ".png")) with
+                | Result.Error e -> failtestf "the frame must resolve without its .png.json: %s" e
+                | Result.Ok img -> Expect.equal img.size (Some (V2i(1020, 1020))) "size from the PNG itself"
+            finally
+                try Directory.Delete(dir, true) with _ -> ()
+        }
 
         // Why this is the test worth having.
         //
@@ -312,6 +374,133 @@ let private crossCheck =
             Expect.isLessThan worstLon 0.01 "longitude must agree with the shape model's own value"
             Expect.isLessThan worstLat 0.01 "latitude must agree with the shape model's own value"
             Expect.isLessThan worstRadius 0.01 "radius must agree with the altitude computed from the hit point"
+        }
+
+        // Round trip on simulated AFC-1 frames, and the row order with it.
+        //
+        // Each AFC1_SIM frame was rendered by `simulate-image --write-mbi` from the shape model
+        // it is tested against, and its sidecar describes the render's camera. So every pixel
+        // the render shows lit must unproject onto the body. The PNG's own pixels are the
+        // ground truth, not anything this code computes.
+        //
+        // The files are stored in AFC's row order (PRo3D#929: line 0 = the bottom of the frame),
+        // and the input addresses them as `image` (row 0 = the first stored row). A tool that
+        // got the flip wrong sends every ray through the mirrored pixel, and the lit pixels it
+        // misses give it away. The same sweep scored against the mirrored silhouette must
+        // do clearly worse; otherwise these frames could not tell the two apart and passing
+        // would prove nothing.
+        //
+        // Every hit must also project back to the pixel it came from (pixelRay and
+        // projectToPixel through the real AFC camera, flip included).
+        test "simulated AFC-1 frames: lit pixels land on the body, the row order is AFC's, hits project back" {
+            if HeraSpiceTests.skipHeraRequested then
+                skiptest "--skip-hera was requested"
+
+            match Data.afcFrames (), Data.kernelRoot () with
+            | None, _ -> skiptest "no AFC test frames: clone PRo3D.Resources.TestData (HERA/Dimorphos_opc/AFC_2027-03-21) and set PRO3D_TEST_DATA"
+            | _, None -> skiptest "no SPICE kernels: set PRO3D_SPICE_KERNELS"
+            | Some (frameFolder, opc), Some kernelRoot ->
+
+            // No check of defaultFlipRows here (ProjectorPoseTest pins it): the silhouette alone
+            // has to catch a wrong row order, and does -- with the flip off, the lit pixels miss.
+            HeadlessPicking.init ()
+            let hierarchies = HeadlessPicking.loadHierarchies opc
+            let kdTrees = HeadlessPicking.loadKdTreeMap hierarchies
+            if FSharp.Data.Adaptive.HashMap.isEmpty kdTrees then
+                skiptest (sprintf "no kd-trees under %s -- build them with `pro3d-tool kdtree`" opc)
+
+            let body = "DIMORPHOS"
+            let frame = "DIMORPHOS_FIXED"
+            let convention = InstrumentObservation.PixelConvention.Image
+            let step = 6
+            // a pixel counts only if its whole neighbourhood is lit or dark alike: the limb and
+            // shadow edges are anti-aliased and say nothing about which side a ray falls on
+            let margin = 3
+            let threshold = 0uy
+
+            let mutable cache = FSharp.Data.Adaptive.HashMap.empty
+            let mutable totalLit = 0
+            let mutable totalMiss = 0
+            let mutable totalMirroredMiss = 0
+            let mutable worstRoundTrip = 0.0
+
+            for name in Data.afcSimFrames do
+                match InstrumentObservation.resolveImage frameFolder (Some name) with
+                | Result.Error e -> failtestf "could not resolve %s: %s" name e
+                | Result.Ok img ->
+
+                match InstrumentObservation.resolveKernel None kernelRoot img with
+                | Result.Error e -> skiptest (sprintf "no usable metakernel for %s: %s" name e)
+                | Result.Ok kernel ->
+                HeraSpiceTests.ensureKernelAt [ kernel ]
+
+                match InstrumentObservation.projectorCamera None frame body ProjectionMethod.MbiBased img,
+                      img.size with
+                | Result.Error e, _ -> failtestf "no projector camera for %s: %s" name e
+                | _, None -> failtestf "%s: the sidecar does not declare the image size" name
+                | Result.Ok cam, Some size ->
+
+                let pix = PixImage.Load(Path.Combine(frameFolder, name)).ToPixImage<byte>(Col.Format.Gray)
+                Expect.equal pix.Size size (sprintf "%s: the PNG has the size its sidecar declares" name)
+                let channel = pix.GetChannel(0L)
+                // (x, y) in `image` addressing: column x of the y-th row as stored in the file
+                let lit (x : int) (y : int) = channel.[int64 x, int64 y] > threshold
+                let clean (x : int) (y : int) =
+                    let centre = lit x y
+                    let mutable same = true
+                    for dy in -margin .. margin do
+                        for dx in -margin .. margin do
+                            let u, v = x + dx, y + dy
+                            if u >= 0 && v >= 0 && u < size.X && v < size.Y && lit u v <> centre then
+                                same <- false
+                    same
+
+                let mutable frameLit = 0
+                let mutable frameMiss = 0
+                let mutable frameMirroredLit = 0
+                let mutable frameMirroredMiss = 0
+
+                for y in margin .. step .. size.Y - 1 - margin do
+                    for x in margin .. step .. size.X - 1 - margin do
+                        let ray = InstrumentObservation.pixelRay cam size convention (V2d(float x, float y))
+                        let hit, newCache = HeadlessPicking.intersectAll kdTrees cache (FastRay3d ray)
+                        cache <- newCache
+
+                        match hit with
+                        | Some h ->
+                            match InstrumentObservation.projectToPixel cam size convention h.position with
+                            | None -> failtestf "%s: the hit of pixel (%d, %d) projects behind the camera" name x y
+                            | Some back -> worstRoundTrip <- max worstRoundTrip (Vec.length (back - V2d(float x, float y)))
+                        | None -> ()
+
+                        if clean x y && lit x y then
+                            frameLit <- frameLit + 1
+                            if hit.IsNone then frameMiss <- frameMiss + 1
+
+                        // the same ray scored against the silhouette a row-mirrored tool would assume
+                        let my = size.Y - 1 - y
+                        if clean x my && lit x my then
+                            frameMirroredLit <- frameMirroredLit + 1
+                            if hit.IsNone then frameMirroredMiss <- frameMirroredMiss + 1
+
+                printfn "[unproject] %s: %d lit pixels, %d missed the body; against the mirrored silhouette %d of %d"
+                    name frameLit frameMiss frameMirroredMiss frameMirroredLit
+
+                Expect.isGreaterThan frameLit 200 (sprintf "%s: the body must fill a fair part of the frame" name)
+                totalLit <- totalLit + frameLit
+                totalMiss <- totalMiss + frameMiss
+                totalMirroredMiss <- totalMirroredMiss + frameMirroredMiss
+
+            let missRate = float totalMiss / float totalLit
+            let mirroredMissRate = float totalMirroredMiss / float totalLit
+            printfn "[unproject] AFC-1: miss rate %.4f%%, mirrored %.2f%%, worst round trip %.2e px"
+                (100.0 * missRate) (100.0 * mirroredMissRate) worstRoundTrip
+
+            Expect.isLessThan missRate 0.002
+                "a pixel the render shows lit must unproject onto the body it was rendered from"
+            Expect.isGreaterThan mirroredMissRate 0.05
+                "against the mirrored silhouette the same rays must miss clearly -- else these frames cannot detect a row flip"
+            Expect.isLessThan worstRoundTrip 1e-3 "every hit projects back to the pixel it came from"
         }
     ]
 
