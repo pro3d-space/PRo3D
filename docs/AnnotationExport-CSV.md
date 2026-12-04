@@ -242,6 +242,17 @@ key,text,surfaceName,parentKey,profileIndex,profileDirection,profileAzimuth,prof
 
 Join on `parentKey` = `key`, group by `key` (or sort by `profileStation`) for one profile.
 
+### Lineaments, per point
+
+**Preset *Lineaments, per point (along + cross track)*** · one file · issue #833. The same polylines and profiles in a single table, for analysing along-track and cross-track measurements together.
+
+- **Every annotation, one row per point** (annotation types *all*, scope *All*, sampled points on, all point attributes). A polyline's rows are the along-track points; its profiles' rows are the cross-track points. Other annotations in the scene are in the file too, so filter them out by `geometry` or `parentKey` if needed.
+- **Columns:** `key`, `text`, `surfaceName`, `geometry`, `length`, `wayLength`, `bearing`, `groupPath`, every *Generated profile* column (`parentKey`, `profileIndex`, `profileDirection`, `profileAzimuth`, `profileStation`), the [annotation metadata](AnnotationMetadata.md#export) columns, then the [*Profiles*](#profiles) point columns (`pointIndex`, `segmentIndex`, coordinates, `distance`, …).
+- **How rows tie together:** on a profile's rows, `parentKey` is the `key` of its polyline, and `profileStation` says where along it the profile crosses. On every other row, including the polyline's own, the profile columns are empty.
+- **No second file:** `<file>_profiles.csv` belongs to the per-annotation presets. Here the profiles are rows of the main file.
+
+To split the file: rows with an empty `parentKey` whose `key` appears as some other row's `parentKey` are the lineaments (along track); rows with a `parentKey` are their profiles (cross track). Group those by `key` for one profile, ordered by `pointIndex`, and by `parentKey` for all profiles of one lineament.
+
 ## Fractures
 
 **Preset *Fractures (segments)*** · one row per segment of each line · scope: all · longitude: *Native*.

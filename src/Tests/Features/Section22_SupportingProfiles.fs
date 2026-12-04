@@ -272,6 +272,12 @@ let private refSystemEnu = { Draw.refSystemFlat with planet = Planet.ENU }
 let private profiles (m : DrawingModel) =
     Draw.annotations m |> List.filter (fun a -> a.profileOf.IsSome) |> List.sortBy (fun a -> a.profileOf.Value.index)
 
+/// the path and group of the leaf `id`
+let private leafGroup (m : DrawingModel) (id : Guid) =
+    GroupsApp.leafPaths m.annotations.rootGroup
+    |> HashMap.tryFind id
+    |> Option.bind (fun path -> GroupsApp.tryGetNode path m.annotations.rootGroup |> Option.map (fun g -> path, g))
+
 let private appTests =
     testList "drawing app" [
 
@@ -384,6 +390,112 @@ let private appTests =
             Expect.isEmpty (Draw.annotations after) "nothing added"
             Expect.stringContains (after.supportingProfiles.message |> Option.defaultValue "") "select a polyline or an ellipse" "says what to do"
         }
+
+        test "Group (on by default): the polyline and its profiles move into a group named after it" {
+            let parent = polyline "trench" [ V3d(0.0, 0.0, 0.0); V3d(25.0, 0.0, 0.0) ]
+            let m = withSelected parent
+            Expect.isTrue m.supportingProfiles.groupWithParent "on by default"
+            let m = Draw.run Draw.refSystemFlat m (DrawingAction.GenerateSupportingProfiles (Some flat))
+            Expect.isEmpty m.annotations.rootGroup.leaves "nothing left loose in the group the polyline was in"
+            match leafGroup m parent.key with
+            | Some (path, g) ->
+                Expect.equal g.name "trench" "named after the polyline"
+                Expect.equal path.Length 1 "a subgroup of the group the polyline was in"
+                Expect.equal (g.leaves |> IndexList.toList)
+                             (parent.key :: (profiles m |> List.map (fun p -> p.key))) "the polyline first, then its profiles in order"
+            | None -> failtest "the polyline is still in the tree"
+            Expect.equal m.annotations.singleSelectLeaf (Some parent.key) "the polyline stays selected"
+            Expect.stringContains (m.supportingProfiles.message |> Option.defaultValue "") "grouped in trench" "says where they went"
+
+            let undone = Draw.run Draw.refSystemFlat m DrawingAction.Undo
+            Expect.isTrue undone.annotations.rootGroup.subNodes.IsEmpty "one undo removes the group too"
+            Expect.equal (undone.annotations.rootGroup.leaves |> IndexList.toList) [ parent.key ] "and puts the polyline back"
+        }
+
+        test "Group: generating again reuses the group instead of nesting another" {
+            let parent = polyline "trench" [ V3d(0.0, 0.0, 0.0); V3d(25.0, 0.0, 0.0) ]
+            let first = Draw.run Draw.refSystemFlat (withSelected parent) (DrawingAction.GenerateSupportingProfiles (Some flat))
+            let m = Draw.run Draw.refSystemFlat first (DrawingAction.SetProfileSpacing (Numeric.SetValue 5.0))
+            let second = Draw.run Draw.refSystemFlat m (DrawingAction.GenerateSupportingProfiles (Some flat))
+            Expect.equal second.annotations.rootGroup.subNodes.Count 1 "still one group"
+            match leafGroup second parent.key with
+            | Some (path, g) ->
+                Expect.equal path.Length 1 "not nested deeper"
+                Expect.isTrue g.subNodes.IsEmpty "no subgroup inside"
+                Expect.equal g.leaves.Count 7 "the polyline and the 6 new profiles, none of the old 4"
+            | None -> failtest "the polyline is still in the tree"
+        }
+
+        test "Group: a polyline sharing its group gets a new subgroup, its neighbours stay" {
+            let parent    = polyline "trench" [ V3d(0.0, 0.0, 0.0); V3d(25.0, 0.0, 0.0) ]
+            let neighbour = polyline "other"  [ V3d(0.0, 9.0, 0.0); V3d(5.0, 9.0, 0.0) ]
+            let groups =
+                DrawingModel.initialdrawing.annotations
+                |> GroupsApp.addLeafToActiveGroup (Leaf.Annotations neighbour) false
+                |> GroupsApp.addLeafToActiveGroup (Leaf.Annotations parent) false
+            let m = { DrawingModel.initialdrawing with annotations = groups }
+            let m = Draw.run Draw.refSystemFlat m (DrawingAction.GroupsMessage (GroupsAppAction.SingleSelectLeaf([], parent.key, parent.text)))
+            let m = Draw.run Draw.refSystemFlat m (DrawingAction.GenerateSupportingProfiles (Some flat))
+            Expect.equal (m.annotations.rootGroup.leaves |> IndexList.toList) [ neighbour.key ] "the neighbour stays where it was"
+            Expect.equal (leafGroup m parent.key |> Option.map (fun (_, g) -> g.name)) (Some "trench") "the polyline moved"
+        }
+
+        test "Group: an ellipse is grouped with its crater profiles too" {
+            let parent = ellipse "craterA" 1.0
+            let m = Draw.run refSystemEnu (withSelected parent) (DrawingAction.GenerateSupportingProfiles (Some flat))
+            match leafGroup m parent.key with
+            | Some (_, g) ->
+                Expect.equal g.name "craterA" "named after the ellipse"
+                Expect.equal g.leaves.Count 5 "the ellipse and its 4 profiles"
+            | None -> failtest "the ellipse is still in the tree"
+        }
+
+        test "Group: an unlabelled parent's group is named like its profiles' fallback" {
+            let parent = polyline "" [ V3d(0.0, 0.0, 0.0); V3d(25.0, 0.0, 0.0) ]
+            let m = Draw.run Draw.refSystemFlat (withSelected parent) (DrawingAction.GenerateSupportingProfiles (Some flat))
+            Expect.equal (leafGroup m parent.key |> Option.map (fun (_, g) -> g.name))
+                         (Some (sprintf "Polyline %s" (parent.key.ToString().Substring(0, 8)))) "geometry and key prefix"
+        }
+
+        test "Group off: the profiles go to the active group, as before" {
+            let parent = polyline "trench" [ V3d(0.0, 0.0, 0.0); V3d(25.0, 0.0, 0.0) ]
+            let m = Draw.run Draw.refSystemFlat (withSelected parent) (DrawingAction.SetProfileGroupWithParent false)
+            let m = Draw.run Draw.refSystemFlat m (DrawingAction.GenerateSupportingProfiles (Some flat))
+            Expect.isTrue m.annotations.rootGroup.subNodes.IsEmpty "no group made"
+            Expect.equal m.annotations.rootGroup.leaves.Count 5 "the polyline and its 4 profiles, side by side"
+        }
+    ]
+
+// --- GroupsApp.groupLeafWith ------------------------------------------------------------------
+
+let private groupingTests =
+    testList "groupLeafWith" [
+
+        test "an id no group holds leaves the model alone" {
+            Expect.isNone (GroupsApp.groupLeafWith (Guid.NewGuid()) "x" Node.initialDefaultColor GroupsModel.initial) "None"
+        }
+
+        test "the new group is appended, so the paths of every other leaf stay as they were" {
+            let a = polyline "a" [ V3d.Zero; V3d.IOO ]
+            let b = polyline "b" [ V3d.Zero; V3d.IOO ]
+            let c = polyline "c" [ V3d.Zero; V3d.IOO ]
+            let withSub =
+                GroupsModel.initial
+                |> GroupsApp.addLeafToActiveGroup (Leaf.Annotations a) false
+                |> GroupsApp.addLeafToActiveGroup (Leaf.Annotations b) false
+                |> GroupsApp.insertGroup [] { GroupsApp.createEmptyGroup () with name = "existing"; leaves = IndexList.single c.key }
+                |> fun g -> { g with flat = g.flat |> HashMap.add c.key (Leaf.Annotations c) }
+            let before = GroupsApp.leafPaths withSub.rootGroup
+            match GroupsApp.groupLeafWith a.key "a's" Node.initialDefaultColor withSub with
+            | Some (after, path) ->
+                let paths = GroupsApp.leafPaths after.rootGroup
+                Expect.equal (paths |> HashMap.tryFind a.key) (Some path) "a sits at the returned path"
+                Expect.equal (GroupsApp.tryGetNode path after.rootGroup |> Option.map (fun n -> n.name)) (Some "a's") "in the new group"
+                for k in [ b.key; c.key ] do
+                    Expect.equal (paths |> HashMap.tryFind k) (before |> HashMap.tryFind k) "every other leaf keeps its path"
+                Expect.equal after.flat withSub.flat "the leaves themselves are untouched"
+            | None -> failtest "a is in the tree"
+        }
     ]
 
 // --- persistence -------------------------------------------------------------------------
@@ -479,6 +591,46 @@ let private exportTests =
                 Expect.contains lineaments.annotationFields f (sprintf "%A" f)
         }
 
+        test "Lineaments, per point: every annotation, one row per point, every Generated profile column, one file" {
+            let s = AnnotationExportSettings.initial |> AnnotationExportSettings.applyPreset ExportPreset.LineamentPoints
+            Expect.equal s.granularity ExportGranularity.PerPoint "one record per point"
+            Expect.equal s.typeFilter ExportTypeFilter.All "annotation types: all"
+            Expect.equal s.scope ExportScope.All "all of them"
+            Expect.equal s.format ExportFormat.Csv "CSV"
+            Expect.isFalse s.withProfiles "one file: the profiles are rows of it"
+            for f in [ AnnotationField.ParentKey; AnnotationField.ProfileIndex; AnnotationField.ProfileDirection
+                       AnnotationField.ProfileAzimuth; AnnotationField.ProfileStation ] do
+                Expect.contains s.annotationFields f (sprintf "%A" f)
+            let byGroup =
+                AnnotationFields.all |> List.filter (fun f -> AnnotationFields.groupOf f = Profile)
+            Expect.isTrue (byGroup |> List.forall (fun f -> List.contains f s.annotationFields)) "every field of the window's Generated profile section"
+            Expect.equal (List.sort s.annotationFields) s.annotationFields "in enum order"
+            let lineaments = AnnotationExportSettings.initial |> AnnotationExportSettings.applyPreset ExportPreset.Lineaments
+            Expect.equal lineaments.granularity ExportGranularity.PerAnnotation "the Lineaments preset is unchanged"
+        }
+
+        test "Lineaments, per point: profile rows name their polyline, the polyline's own rows do not" {
+            let parent = polyline "trench" [ V3d(0.0, 0.0, 0.0); V3d(25.0, 0.0, 0.0) ]
+            let m = Draw.run Draw.refSystemFlat (withSelected parent) (DrawingAction.GenerateSupportingProfiles (Some flat))
+            let settings = AnnotationExportSettings.initial |> AnnotationExportSettings.applyPreset ExportPreset.LineamentPoints
+            let annotations = Draw.annotations m |> List.filter (ExportTypeFilter.admits settings.typeFilter)
+            Expect.equal annotations.Length 5 "the polyline and its 4 profiles"
+            let records = AnnotationExport.buildRecords settings None HashMap.empty Planet.None up annotations
+            let ofKey (k : Guid) = records |> List.filter (fun r -> cell "key" r = Some (VText (k.ToString())))
+            let along = ofKey parent.key
+            Expect.isGreaterThan along.Length 1 "the polyline: one row per point"
+            for r in along do
+                match cell "parentKey" r with
+                | None | Some VMissing -> ()
+                | Some v -> failtestf "the polyline's own row has parentKey %A" v
+            let cross = profiles m |> List.collect (fun p -> ofKey p.key)
+            Expect.isGreaterThan cross.Length 8 "the profiles: one row per sampled point"
+            for r in cross do
+                Expect.equal (cell "parentKey" r) (Some (VText (parent.key.ToString()))) "every profile row names its polyline"
+            Expect.equal (cross |> List.choose (cell "profileStation") |> List.distinct)
+                         [ VNum 0.0; VNum 10.0; VNum 20.0; VNum 25.0 ] "and where along it it crosses"
+        }
+
         test "lines only admits lines and polylines, but not the profiles generated from them" {
             let parent = polyline "trench" [ V3d.Zero; V3d(10.0, 0.0, 0.0) ]
             let line = { polyline "l" [ V3d.Zero; V3d.IOO ] with geometry = Geometry.Line }
@@ -559,6 +711,7 @@ let tests =
     testList "Section 22 - Supporting profiles" [
         generatorTests
         appTests
+        groupingTests
         persistenceTests
         exportTests
     ]
