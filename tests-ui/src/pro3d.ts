@@ -3,7 +3,7 @@ import * as http from "http";
 import * as net from "net";
 import * as path from "path";
 import * as fs from "fs";
-import type { Page } from "@playwright/test";
+import type { Frame, Page } from "@playwright/test";
 
 // Local test data + binaries; override via environment for other machines.
 // The tests are inherently machine-local (real GPU, big OPC data sets) and are
@@ -243,4 +243,45 @@ export async function launchPro3d(
  */
 export async function surfaceShadersReady(page: Page, timeoutMs = 270_000): Promise<void> {
     await page.waitForSelector('[data-surface-shaders="ready"]', { state: "attached", timeout: timeoutMs });
+}
+
+/**
+ * Whether the render control shows rendered frames rather than its boot screen.
+ * Aardvark.UI builds that screen as a `div.loader` inside the control's
+ * `div.aardvark`; `Renderer.fadeIn` animates the control's `.rendercontrol`
+ * (img or canvas) to opacity 1 on the first frame and only then removes the
+ * loader (`fadeOut` puts it back if the connection drops). PRo3D's splash is
+ * styled to match the viewer and cannot be told from a render by pixels (see
+ * docs/LoadingScreen.md), so this asks the DOM instead.
+ *
+ * A missing element is never read as ready: there has to be at least one visible
+ * `div.aardvark`, and every visible one needs a `.rendercontrol` at full opacity
+ * and no loader. That keeps it false before the control is built, on a page whose
+ * render view lives in an iframe (pass the frame), and with `showLoader false`.
+ */
+export async function loaderGone(page: Page | Frame): Promise<boolean> {
+    return page.evaluate(() => {
+        const controls = Array.from(document.querySelectorAll<HTMLElement>("div.aardvark"))
+            .filter((div) => div.getClientRects().length > 0);
+        return controls.length > 0 && controls.every((div) => {
+            if (div.querySelector(":scope > div.loader")) return false;
+            const view = div.querySelector<HTMLElement>(":scope > .rendercontrol");
+            return view !== null && Number(getComputedStyle(view).opacity) >= 0.999;
+        });
+    });
+}
+
+/**
+ * A screenshot plus whether it shows rendered frames. `ready` holds only if
+ * `loaderGone` was true both before and after `shoot`: checking just afterwards
+ * would accept a splash frame whose loader faded out while the shot was taken,
+ * and checking before covers a loader that comes back (connection drop) mid-shot.
+ */
+export async function liveShot(
+    page: Page | Frame,
+    shoot: () => Promise<Buffer>
+): Promise<{ shot: Buffer; ready: boolean }> {
+    const before = await loaderGone(page);
+    const shot = await shoot();
+    return { shot, ready: before && (await loaderGone(page)) };
 }
