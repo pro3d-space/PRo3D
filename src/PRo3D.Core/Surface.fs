@@ -82,42 +82,21 @@ module SurfaceTransformations =
         }
 module DebugKdTreesX = 
    
-    let getInvalidIndices3f (positions : V3f[]) =
-        positions |> List.ofArray |> List.mapi (fun i x -> if x.AnyNaN then Some i else None) |> List.choose id    
+    /// Indices of the positions with a NaN component, ascending.
+    let getInvalidIndices3f (positions : V3f[]) = TriangleSet.getInvalidIndices3f positions
 
-    let getTriangleSet3f (vertices:V3f[]) =
-        vertices
-        |> Seq.map(fun x -> x.ToV3d())
-        |> Seq.chunkBySize 3
-        |> Seq.filter(fun x -> x.Length = 3)
-        |> Seq.map(fun x -> Triangle3d x)
-        |> Seq.filter(fun x -> (IntersectionController.triangleIsNan x |> not)) 
-        |> Seq.toArray
-        |> TriangleSet
+    /// Consecutive vertex triples as triangles; a trailing incomplete triple and triangles with
+    /// a NaN corner are dropped.
+    let getTriangleSet3f (vertices : V3f[]) = TriangleSet.getTriangleSet3f vertices
 
-    let getTriangleSet (indices : int[]) (vertices:V3d[]) = 
-        indices 
-        |> Seq.map(fun x -> vertices.[x])
-        |> Seq.chunkBySize 3
-        |> Seq.map(fun x -> Triangle3d(x))
-        |> Seq.filter(fun x -> (IntersectionController.triangleIsNan x |> not)) 
-        |> Seq.toArray
-        |> TriangleSet
+    /// Index triples into `vertices` as triangles; triangles with a NaN corner are dropped.
+    let getTriangleSet (indices : int[]) (vertices : V3d[]) = TriangleSet.getTriangleSet indices vertices
 
+    /// The object set of a patch's KdTree: its grid's triangles, transformed by `affine`.
+    /// One pass over the grid (`TriangleSet.ofGrid`), in the order the KdTrees on disk refer to.
     let loadTriangles' (affine: Trafo3d) (araPath : string) =
-        
         let positions = araPath |> Aara.fromFile<V3f>
-                
-        let invalidIndices = getInvalidIndices3f positions.Data |> List.toArray
-        let size = positions.Size.XY.ToV2i()
-        let indices = PRo3DCSharp.ComputeIndexArray(size, invalidIndices)
-                  
-       // Log.warn "num of inv_indices: %A" invalidIndices.Length
-       // Log.warn "num of indices: %A" indices.Length
-                       
-        positions.Data 
-        |> Array.map (fun x ->  x.ToV3d() |> affine.Forward.TransformPos) 
-        |> getTriangleSet indices
+        TriangleSet.ofGrid affine (positions.Size.XY.ToV2i()) positions.Data
 
     let loadTriangles (kd : LazyKdTree) =
         
@@ -200,11 +179,14 @@ module DebugKdTreesX =
     let private loadLazyKdTree (kd : LazyKdTree) =
         let load () =
             Activity.track "kdtree" (fun () ->
+                // the whole load is what a pick waits for: the tree file and the triangles
+                let sw = Diagnostics.Stopwatch.StartNew()
                 let tree = KdTrees.loadKdtree kd.kdtreePath
-                Log.startTimed "loading kd tree: %s" kd.kdtreePath
+                let treeSeconds = sw.Elapsed.TotalSeconds
                 let triangles = kd |> loadTriangles
-                Log.stop()
                 tree.KdIntersectionTree.ObjectSet <- triangles
+                Log.line "loading kd tree: %s %.3f s (tree file %.3f s, triangles %.3f s)"
+                    kd.kdtreePath sw.Elapsed.TotalSeconds treeSeconds (sw.Elapsed.TotalSeconds - treeSeconds)
                 tree)
         let entry = loadedLazyKdTrees.GetOrAdd(kd.kdtreePath, fun _ -> LoadedKdTree(lazy (load ())))
         let tree =

@@ -15,4 +15,5 @@ release folds them into `PRODUCT_RELEASE_NOTES.md`.
 
 ## Pending
 
+- Picking: **a click on a part of a large OPC not picked before waits much less** - building a patch's triangles for its KdTree took 1-2.5 s and now takes about 0.1 s (1032 x 1032 test-data patch; same triangles, same picks). The log's `loading kd tree` line now times the whole load, tree file and triangles (docs/KdTrees.md)
 - Picking: **fewer KdTree patches loaded per pick**: patches are tested front to back and the ones behind the nearest hit are skipped, so a cold pick no longer loads the far side of a body; results are unchanged (#927, ai/RENDERING.md)

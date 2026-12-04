@@ -202,7 +202,7 @@ module MultiTexturingViewer =
             | true, mapping -> mapping
             | _ ->
                 let positions = objectSetPath |> Aara.fromFile<V3f>
-                let invalidIndices = DebugKdTreesX.getInvalidIndices3f positions.Data |> List.toArray
+                let invalidIndices = DebugKdTreesX.getInvalidIndices3f positions.Data
                 let size = positions.Size.XY.ToV2i()
                 let indices = PRo3DCSharp.ComputeIndexArray(size, invalidIndices)
                 let transformedPositions =
