@@ -1,3 +1,9 @@
+## 6.4.12
+Supporting profiles are grouped with their polyline or ellipse; new per-point Lineaments export preset.
+
+- Supporting profiles: **a polyline or ellipse and its generated profiles now go into a group of their own**, named after it, so long annotation lists stay readable; the new *Group* checkbox (on by default) in Properties and the drawing toolbar switches it off (#833, docs/SupportingProfiles.md)
+- Annotation export: **new preset *Lineaments, per point (along + cross track)***: every annotation, one row per point, with all generated-profile columns, so lineaments and their cross-sections are in one table; the two-file *Lineaments* preset is unchanged (#833, docs/AnnotationExport-CSV.md)
+
 ## 6.4.11
 Points import from CSV; main menu lists scroll; choose the Image Search download folder.
 
