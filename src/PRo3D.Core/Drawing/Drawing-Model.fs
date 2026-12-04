@@ -56,6 +56,9 @@ type SupportingProfileSettings = {
     autoLineament : bool
     /// toolbar: generate profiles for every ellipse as soon as it is finished
     autoCrater    : bool
+    /// put the parent and its profiles into a group of their own, named after the parent,
+    /// inside the group the parent was in; keeps long annotation lists readable
+    groupWithParent : bool
 }
 
 module SupportingProfileSettings =
@@ -70,6 +73,7 @@ module SupportingProfileSettings =
         message     = None
         autoLineament = false
         autoCrater    = false
+        groupWithParent = true
     }
 
 // Delta for the annotations collection — stores only what changed per undoable operation.
@@ -207,6 +211,7 @@ type DrawingAction =
 | SetProfileEllipseMode  of EllipseProfileMode
 | SetAutoLineamentProfiles of bool
 | SetAutoCraterProfiles  of bool
+| SetProfileGroupWithParent of bool
 /// Generate profiles from the single-selected polyline or ellipse. Raycast enrichment as in
 /// UnionSelectedAnnotations: the UI sends None, the viewer re-dispatches with the sky ray.
 | GenerateSupportingProfiles of Option<V3d -> Option<V3d>>

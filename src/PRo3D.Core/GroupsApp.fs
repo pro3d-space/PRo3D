@@ -370,6 +370,49 @@ module GroupsApp =
             defaultColor = Node.initialDefaultColor
         }
 
+    /// The group at `path` (innermost first, as `leafPaths` gives it); None when the path does
+    /// not match the tree. Unlike `getNode` it neither logs nor falls back to another group.
+    let tryGetNode (path : list<Index>) (root : Node) : Option<Node> =
+        let rec go (p : list<Index>) (n : Node) =
+            match p with
+            | []        -> Some n
+            | x :: rest -> IndexList.tryGet x n.subNodes |> Option.bind (go rest)
+        go (List.rev path) root
+
+    /// Moves leaf `id` out of its group into a new subgroup `name` of that same group: a parent
+    /// annotation that its generated profiles are about to join (#833). The subgroup is appended
+    /// after its siblings, so every existing group path stays valid. Returns the model and the new
+    /// group's path (innermost first); None when no group holds the leaf.
+    let groupLeafWith (id : Guid) (name : string) (defaultColor : ColorInput) (model : GroupsModel)
+            : Option<GroupsModel * list<Index>> =
+        match leafPaths model.rootGroup |> HashMap.tryFind id with
+        | None -> None
+        | Some path ->
+            match tryGetNode path model.rootGroup with
+            | None -> None
+            | Some owner ->
+                let group =
+                    { createEmptyGroup () with
+                        name = name; defaultColor = defaultColor; leaves = IndexList.single id }
+                let subNodes = owner.subNodes |> IndexList.add group
+                let index =
+                    subNodes |> IndexList.toSeqIndexed
+                    |> Seq.tryPick (fun (i, n) -> if n.key = group.key then Some i else None)
+                match index with
+                | None -> None
+                | Some index ->
+                    let newPath = index :: path
+                    let move (n : Node) =
+                        { n with
+                            leaves   = n.leaves |> IndexList.filter (fun leaf -> leaf <> id)
+                            subNodes = subNodes }
+                    Some ({ model with
+                              rootGroup      = updateNodeAt path move model.rootGroup
+                              selectedLeaves =
+                                model.selectedLeaves
+                                |> HashSet.map (fun ts -> if ts.id = id then { ts with path = newPath } else ts) },
+                          newPath)
+
     let clearGroupAtRoot (model : GroupsModel) (groupName : string) =
         let node = 
             model.rootGroup.subNodes 
