@@ -628,43 +628,38 @@ type TransferFunction =
         tf : ColorMaps.TF
         textureCombiner : TextureCombiner
         blendFactor : float
-        /// shows/hides this surface's Color Map legend in the render view's legend dock
-        /// (docs/ColorLegends.md); only meaningful while `tf` is a `Ramp`.
-        showColorMapLegend : bool
     }
 
 module TransferFunction =
 
     let current = 0
 
-    let empty = { tf = ColorMaps.TF.Passthrough; textureCombiner = TextureCombiner.Primary; blendFactor = 1.0; version = current; showColorMapLegend = false }
+    let empty = { tf = ColorMaps.TF.Passthrough; textureCombiner = TextureCombiner.Primary; blendFactor = 1.0; version = current }
 
-    let read0 =
+    let read0 = 
         json {
             let! tf  = Json.read "tf"
             let! textureCombiner  = Json.read "textureCombiner"
             let! blendFactor = Json.readFloat "blendFactor"
-            let! showColorMapLegend = Json.readOrDefault "showColorMapLegend" false
 
             return {
                 version = current
                 tf = tf
                 textureCombiner   = textureCombiner |> enum<TextureCombiner>
                 blendFactor   = blendFactor
-                showColorMapLegend = showColorMapLegend
             }
         }
 
-type TransferFunction with
+type TransferFunction with 
     static member FromJson(_ : TransferFunction) =
         json {
             let! v = Json.read "version"
             match v with
             | 0 -> return! TransferFunction.read0
-            | _ ->
-                return! v
-                |> sprintf "don't know version %A  of TextureLayer"
-                |> Json.error
+            | _ -> 
+                return! v 
+                |> sprintf "don't know version %A  of TextureLayer" 
+                |> Json.error 
         }
     static member ToJson (x : TransferFunction) =
         json {
@@ -672,7 +667,6 @@ type TransferFunction with
             do! Json.write "tf" x.tf
             do! Json.write "textureCombiner" (x.textureCombiner |> int)
             do! Json.writeFloat "blendFactor" x.blendFactor
-            do! Json.write "showColorMapLegend" x.showColorMapLegend
         }
 
 
@@ -733,6 +727,11 @@ type Surface = {
     highlightAlways   : bool
     /// false draws the surface untextured: a uniform grey that only the lighting shades
     textureEnabled    : bool
+    /// shows/hides this surface's Color Map legend in the render view's legend dock
+    /// (docs/ColorLegends.md); only drawn while the transfer function is a Ramp whose
+    /// colours are on screen. Kept out of `transferFunction`, which the render path binds
+    /// whole: toggling the legend must not touch the surface's texture bindings.
+    showColorMapLegend : bool
 }
 
 module Surface =
@@ -845,6 +844,7 @@ module Surface =
                     highlightSelected     = true
                     highlightAlways       = false
                     textureEnabled        = true
+                    showColorMapLegend    = false
                 }
         }
 
@@ -910,6 +910,7 @@ module Surface =
             let! highlightSel         = Json.tryRead "highlightSelected"
             let! highlightAl          = Json.tryRead "highlightAlways"
             let! textureEnabled       = Json.tryRead "textureEnabled"
+            let! showColorMapLegend   = Json.tryRead "showColorMapLegend"
 
             return
                 {
@@ -955,6 +956,7 @@ module Surface =
                     highlightSelected     = match highlightSel        with |Some v -> v |None -> true
                     highlightAlways       = match highlightAl         with |Some v -> v |None -> false
                     textureEnabled        = textureEnabled |> Option.defaultValue true
+                    showColorMapLegend    = showColorMapLegend |> Option.defaultValue false
                 }
         }
 
@@ -1028,6 +1030,7 @@ type Surface with
             do! Json.write "highlightSelected"     x.highlightSelected
             do! Json.write "highlightAlways"       x.highlightAlways
             do! Json.write "textureEnabled"        x.textureEnabled
+            do! Json.write "showColorMapLegend"    x.showColorMapLegend
         }
 
 type Picking =

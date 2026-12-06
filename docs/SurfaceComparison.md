@@ -19,7 +19,8 @@ Open it with the **Surface Comparison** dashboard mode; it adds the **Comparison
    (close) to red (far), with grey lines connecting each pair. Select an area to see its
    colour legend and statistics. Clicking the **Area Comparison** header recomputes only
    the areas. The legend is a tile of the [color legend dock](ColorLegends.md); the paint
-   brush icon in the area's row shows/hides it, as does the tile's close button.
+   brush icon in the area's row shows/hides it, as does the tile's close button. The icon
+   is greyed out and takes no clicks until the area's statistics are computed.
 
 **Update Measurements** also compares the two surfaces' coordinate systems (size along the
 axes and their rotation; the **Origin** drop-down picks the centre). **Export** writes everything

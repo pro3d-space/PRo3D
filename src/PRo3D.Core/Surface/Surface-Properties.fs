@@ -120,9 +120,9 @@ module SurfaceProperties =
         | SetColorMappingName (Some name) ->
             { model with transferFunction = { model.transferFunction with tf = ColorMaps.TF.trySetName name model.transferFunction.tf }  }
         | ToggleColorMapLegend ->
-            { model with transferFunction = { model.transferFunction with showColorMapLegend = not model.transferFunction.showColorMapLegend } }
+            { model with showColorMapLegend = not model.showColorMapLegend }
         | SetColorMapLegend show ->
-            { model with transferFunction = { model.transferFunction with showColorMapLegend = show } }
+            { model with showColorMapLegend = show }
         | SetTextureCombiner c ->
             { model with transferFunction = { model.transferFunction with textureCombiner = c } }
         | SetBlendFactor f -> 
@@ -267,7 +267,7 @@ module SurfaceProperties =
                         yield UI.dropDown'' (ColorMaps.colorMaps |> Map.toSeq |> Seq.map fst |> AList.ofSeq) (toColorMapName tf.tf |> AVal.constant) (fun x -> SetColorMappingName x) (fun s -> s)
                     ]
                     yield Html.row "show legend:" [
-                        GuiEx.iconCheckBox (tf.showColorMapLegend |> AVal.constant) ToggleColorMapLegend
+                        GuiEx.iconCheckBox model.showColorMapLegend ToggleColorMapLegend
                     ]
                 | _ -> ()
 

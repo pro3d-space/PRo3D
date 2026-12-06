@@ -22,8 +22,11 @@ module ColorMaps =
 
     /// Opens a fresh stream of one of the LUT images above, for building a legend
     /// gradient independently of the stream already consumed by `colorMaps`' lazy texture.
-    let getLegendStream (name : string) : System.IO.Stream =
+    /// None for a name without an embedded image (a scene can name any colour map).
+    /// The caller owns the stream and disposes it.
+    let tryGetLegendStream (name : string) : Option<System.IO.Stream> =
         typeof<Marker>.Assembly.GetManifestResourceStream(sprintf "PRo3D.Base.resources.%s.png" name)
+        |> Option.ofObj
 
     type TF = 
         | Ramp of min : float * max : float * name : string

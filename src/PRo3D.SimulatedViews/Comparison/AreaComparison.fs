@@ -191,33 +191,6 @@ module AreaComparison =
 
 
 
-    let createColorLegend (area : AdaptiveAreaSelection) =
-        let attributes =
-            [        
-                "display"               => "block"; 
-                "width"                 => "55px"; 
-                "height"                => "75%"; 
-                "preserveAspectRatio"   => "xMidYMid meet"; 
-                "viewBox"               => "0 0 5% 100%" 
-                "style"                 => "position:absolute; left: 0%; top: 25%"
-                "pointer-events"        => "None"
-            ] |> AttributeMap.ofList
-
-        let create (colorLegend : AdaptiveFalseColorsModel) = 
-            Incremental.Svg.svg attributes 
-                                (PRo3D.FalseColorLegendApp.Draw.createFalseColorLegendBasics 
-                                    "ScalarLegend" colorLegend)
-        
-        let legend = 
-            AVal.map (fun stats -> 
-                              match stats with
-                              | AdaptiveSome (stats : AdaptiveVertexStatistics) -> 
-                                  create stats.colorLegend
-                              | _ -> 
-                                  div [] []
-            ) area.statistics
-        Incremental.div ([] |> AttributeMap.ofList) (AList.ofAValSingle legend)
-        
     let sgDifference (area : AdaptiveAreaSelection) =
         adaptive {
             let! stats   = area.statistics

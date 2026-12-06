@@ -154,8 +154,8 @@ module Gui =
             body   = ColorByCategory.Draw.legend m.drawing.colorByCategory
         }
 
-    /// the selected scalar layer of the single-selected surface, with that surface
-    let private selectedScalarLayer (m : AdaptiveModel) : aval<Option<AdaptiveSurface * AdaptiveScalarLayer>> =
+    /// the single-selected surface, if any
+    let private selectedSurface (m : AdaptiveModel) : aval<Option<AdaptiveSurface>> =
         let surfaces = m.scene.surfacesModel.surfaces
         adaptive {
             let! selected = surfaces.singleSelectLeaf
@@ -164,16 +164,25 @@ module Gui =
             | Some id ->
                 let! leaf = AMap.tryFind id surfaces.flat
                 match leaf with
-                | Some (AdaptiveSurfaces surface) ->
-                    let! scalar = surface.selectedScalar
-                    match scalar with
-                    | AdaptiveSome scalar -> return Some (surface, scalar)
-                    | AdaptiveNone        -> return None
+                | Some (AdaptiveSurfaces surface) -> return Some surface
                 | _ -> return None
         }
 
-    let private scalarLegendTile (m : AdaptiveModel) =
-        let selected = selectedScalarLayer m
+    /// the selected scalar layer of the single-selected surface, with that surface
+    let private selectedScalarLayer (selected : aval<Option<AdaptiveSurface>>) : aval<Option<AdaptiveSurface * AdaptiveScalarLayer>> =
+        adaptive {
+            let! selected = selected
+            match selected with
+            | None -> return None
+            | Some surface ->
+                let! scalar = surface.selectedScalar
+                match scalar with
+                | AdaptiveSome scalar -> return Some (surface, scalar)
+                | AdaptiveNone        -> return None
+        }
+
+    let private scalarLegendTile (selected : aval<Option<AdaptiveSurface>>) =
+        let selected = selectedScalarLayer selected
         {
             header =
                 adaptive {
@@ -203,51 +212,63 @@ module Gui =
                 }
         }
 
-    /// the single-selected surface, if any
-    let private selectedSurface (m : AdaptiveModel) : aval<Option<AdaptiveSurface>> =
-        let surfaces = m.scene.surfacesModel.surfaces
+    /// The Color Map legend of a surface, as (min, max, colour map name), while the legend
+    /// is switched on and the ramp's colours are on screen: a secondary texture is loaded
+    /// and the texture combiner draws it (anything but Primary).
+    ///
+    /// Value types on purpose: a bind downstream rebuilds only when the value changes
+    /// shallowly, so moving the blend factor (which also replaces `transferFunction`)
+    /// leaves the legend alone. An option or a reference tuple would rebuild it every time.
+    let private visibleColorMap (surface : AdaptiveSurface) : aval<ValueOption<struct (float * float * string)>> =
+        let hasSecondary = surface.secondaryTexture |> AVal.map Option.isSome
+        let ramp =
+            surface.transferFunction |> AVal.map (fun tf ->
+                match tf.tf, tf.textureCombiner with
+                | ColorMaps.TF.Ramp (lo, hi, name),
+                  (TextureCombiner.Secondary | TextureCombiner.Multiply | TextureCombiner.Blend) ->
+                    ValueSome (struct (lo, hi, name))
+                | _ -> ValueNone)
         adaptive {
-            let! selected = surfaces.singleSelectLeaf
-            match selected with
-            | None -> return None
-            | Some id ->
-                let! leaf = AMap.tryFind id surfaces.flat
-                match leaf with
-                | Some (AdaptiveSurfaces surface) -> return Some surface
-                | _ -> return None
+            let! show = surface.showColorMapLegend
+            if not show then
+                return ValueNone
+            else
+                let! hasSecondary = hasSecondary
+                if not hasSecondary then
+                    return ValueNone
+                else
+                    return! ramp
         }
 
-    let private colorMapLegendTile (m : AdaptiveModel) =
-        let selected = selectedSurface m
-        let close show =
-            SurfaceActions (SurfaceAppAction.SurfacePropertiesMessage (SurfaceProperties.SetColorMapLegend show))
+    let private colorMapLegendTile (selected : aval<Option<AdaptiveSurface>>) =
+        let colorMap =
+            selected |> AVal.bind (function
+                | Some surface -> visibleColorMap surface
+                | None -> AVal.constant ValueNone)
+        let close =
+            SurfaceActions (SurfaceAppAction.SurfacePropertiesMessage (SurfaceProperties.SetColorMapLegend false))
         {
             header =
                 adaptive {
-                    let! selected = selected
-                    match selected with
-                    | None -> return None
-                    | Some surface ->
-                        let! tf = surface.transferFunction
-                        match tf.tf with
-                        | ColorMaps.TF.Ramp _ when tf.showColorMapLegend ->
+                    let! colorMap = colorMap
+                    match colorMap with
+                    | ValueNone -> return None
+                    | ValueSome _ ->
+                        let! selected = selected
+                        match selected with
+                        | Some surface ->
                             let! name = surface.name
-                            return Some (sprintf "Color Map — %s" name, close false)
-                        | _ -> return None
+                            return Some (sprintf "Color Map — %s" name, close)
+                        | None -> return None
                 }
             width  = rampLegendWidth
             body   =
                 alist {
-                    let! selected = selected
-                    match selected with
-                    | Some surface ->
-                        let! tf = surface.transferFunction
-                        match tf.tf with
-                        | ColorMaps.TF.Ramp (lo, hi, name) ->
-                            yield! FalseColorLegendApp.Draw.createColorMapLegendBasics "ColorMapLegend"
-                                    (AVal.constant tf.showColorMapLegend) (AVal.constant name) (AVal.constant lo) (AVal.constant hi)
-                        | _ -> ()
-                    | None -> ()
+                    let! colorMap = colorMap
+                    match colorMap with
+                    | ValueSome (struct (lo, hi, name)) ->
+                        yield! FalseColorLegendApp.Draw.createColorMapLegendBasics "ColorMapLegend" name lo hi
+                    | ValueNone -> ()
                 }
         }
 
@@ -390,10 +411,11 @@ module Gui =
 
     /// All color legends of the render view, side by side in the bottom-left corner.
     let colorLegendDock (m : AdaptiveModel) =
+        let surface    = selectedSurface m
         let dns        = dnsLegendTile m
         let cbc        = colorByCategoryLegendTile m
-        let scalar     = scalarLegendTile m
-        let colorMap   = colorMapLegendTile m
+        let scalar     = scalarLegendTile surface
+        let colorMap   = colorMapLegendTile surface
         let projected  = projectedImageLegendTile m
         let comparison = comparisonLegendTile m
 
@@ -411,15 +433,30 @@ module Gui =
         let nodeOf (kind : ColorLegendKind) =
             nodes |> List.tryPick (fun (k, node) -> if k = kind then Some node else None)
 
-        // the visible legends in dock order; only reads the headers built above
-        let visible =
+        // Which legends are shown, as one bit per kind (bit i = ColorLegendKind.all.[i]).
+        // Only whether a header is set counts, not its title or close message, and an int
+        // is compared by value: renaming a surface or switching an EXR channel changes a
+        // header but not the mask, so the dock is not rebuilt. The isSome nodes are built
+        // here, outside the custom, which reads them with its token (ai/CONVENTIONS.md rule 4).
+        let isShown =
+            ColorLegendKind.all |> List.map (fun kind -> (tileOf kind).header |> AVal.map Option.isSome)
+        let shownMask =
             AVal.custom (fun t ->
-                m.scene.config.colorLegendOrder.GetValue t
-                |> List.filter (fun kind -> ((tileOf kind).header.GetValue t).IsSome))
+                isShown |> List.fold (fun (mask, bit) shown ->
+                    ((if shown.GetValue t then mask ||| bit else mask), bit <<< 1)) (0, 1)
+                |> fst)
+        let bitOf (kind : ColorLegendKind) =
+            ColorLegendKind.all
+            |> List.tryFindIndex ((=) kind)
+            |> Option.map (fun i -> 1 <<< i)
+            |> Option.defaultValue 0
 
         let content =
             alist {
-                let! visible = visible
+                let! order = m.scene.config.colorLegendOrder
+                let! mask  = shownMask
+                // the visible legends in dock order
+                let visible = order |> List.filter (fun kind -> mask &&& bitOf kind <> 0)
                 match visible with
                 | [] -> ()
                 | first :: _ ->

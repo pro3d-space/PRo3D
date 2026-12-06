@@ -288,12 +288,12 @@ module FalseColorLegendApp =
         let private legendBody
             (id : string) (fcLowerBound : float) (fcUpperBound : float) (fcInterval : float)
             (startColor : C4b) (endColor : C4b) (invertMapping : bool)
-            (imageStream : Option<System.IO.Stream>) : list<DomNode<'msg>> =
+            (imageStops : Option<list<float32 * C3b>>) : list<DomNode<'msg>> =
             [
                     let range = (fcUpperBound - fcLowerBound) |> abs
                     let numOfRangeGaps = rangeGapCount range fcInterval
                     
-                    let isImage = imageStream.IsSome
+                    let isImage = imageStops.IsSome
 
                     let numOfBuckets = 
                         if isImage then 7
@@ -307,11 +307,9 @@ module FalseColorLegendApp =
                         else numOfBuckets - 2
 
                     let stopList, gradient =
-                        match imageStream with 
-                        | Some img -> 
+                        match imageStops with 
+                        | Some stopList -> 
                             let stopListSimple = createStoppsSimple numOfBuckets
-                            
-                            let stopList = buildGradiantsOfImage invertMapping 100 img
 
                             let svgStopList = 
                                 stopList
@@ -442,8 +440,30 @@ module FalseColorLegendApp =
                 let! imageStream    = falseColor.imageFileStream
 
                 if enabled then
-                    yield! legendBody id fcLowerBound fcUpperBound fcInterval startColor endColor invertMapping imageStream
+                    let imageStops = imageStream |> Option.map (buildGradiantsOfImage invertMapping 100)
+                    yield! legendBody id fcLowerBound fcUpperBound fcInterval startColor endColor invertMapping imageStops
             }
+
+        /// Gradient stops of each colour map's LUT image (PRo3D.Base.ColorMaps), read once
+        /// on first use: the image does not change, so a legend rebuild (new range, another
+        /// surface) does not decode the PNG again. None for a colour map whose image is
+        /// missing or unreadable.
+        let private colorMapStops : Map<string, Lazy<Option<list<float32 * C3b>>>> =
+            ColorMaps.colorMaps
+            |> Map.map (fun name _ ->
+                lazy (
+                    match ColorMaps.tryGetLegendStream name with
+                    | None ->
+                        Log.warn "[ColorMapLegend] no legend image for colour map %s" name
+                        None
+                    | Some stream ->
+                        use stream = stream
+                        try
+                            Some (buildGradiantsOfImage false 100 stream)
+                        with e ->
+                            Log.warn "[ColorMapLegend] could not read the legend image of colour map %s: %s" name e.Message
+                            None
+                ))
 
         /// Legend for a surface's Color Map transfer function (PRo3D.Base.ColorMaps): the
         /// named LUT image remapped to [lowerBound, upperBound]. Unlike
@@ -451,20 +471,13 @@ module FalseColorLegendApp =
         /// interval — reuses `legendBody`'s image-gradient path with filler values for
         /// those (`startColor`/`endColor` only matter for the two-color path; `interval`
         /// only feeds the bucket count on that same path).
+        /// Empty for a colour map name without a legend image (`colorMapStops`): a scene
+        /// may name any colour map, and a missing image must not take the view down.
         let createColorMapLegendBasics
-            (id : string) (visible : aval<bool>) (colorMapName : aval<string>)
-            (lowerBound : aval<float>) (upperBound : aval<float>) =
-            alist {
-                let! enabled = visible
-                if enabled then
-                    let! name = colorMapName
-                    let! lo   = lowerBound
-                    let! hi   = upperBound
-                    let stream = ColorMaps.getLegendStream name
-                    let body = legendBody id lo hi 0.0 C4b.White C4b.White false (Some stream)
-                    stream.Dispose()
-                    yield! body
-            }
+            (id : string) (colorMapName : string) (lowerBound : float) (upperBound : float) : list<DomNode<'msg>> =
+            match Map.tryFind colorMapName colorMapStops |> Option.bind (fun stops -> stops.Value) with
+            | Some stops -> legendBody id lowerBound upperBound 0.0 C4b.White C4b.White false (Some stops)
+            | None -> []
 
     let viewDnSLegendProperties paletteFile lifter (model : AdaptiveFalseColorsModel) =
         UI.viewScalarMappingProperties paletteFile model |> UI.map lifter

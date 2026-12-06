@@ -6,6 +6,7 @@ open Expecto
 open PRo3D
 open PRo3D.Base
 open PRo3D.Core
+open PRo3D.Core.Surface
 
 /// The render view's color legend dock (docs/ColorLegends.md): tile order, swapping
 /// and persistence of the order in the ViewConfigModel.
@@ -87,5 +88,42 @@ module Tests =
                 let twice = FalseColorLegendApp.update once hide
                 Expect.isFalse once.useFalseColors "legend still shown"
                 Expect.isFalse twice.useFalseColors "a second close showed the legend again"
+            }
+
+            // a scene may name any colour map; the legend must not throw for one without an image
+            test "a colour map without a legend image draws an empty legend" {
+                Expect.isNone (ColorMaps.tryGetLegendStream "no-such-colormap") "stream for an unknown colour map"
+                let body : list<Aardvark.UI.DomNode<unit>> =
+                    FalseColorLegendApp.Draw.createColorMapLegendBasics "ColorMapLegend" "no-such-colormap" 0.0 1.0
+                Expect.isEmpty body "legend drawn for an unknown colour map"
+            }
+
+            test "every built-in colour map draws a legend" {
+                Aardvark.Base.Aardvark.Init()
+                for name in ColorMaps.colorMaps |> Map.toList |> List.map fst do
+                    let body : list<Aardvark.UI.DomNode<unit>> =
+                        FalseColorLegendApp.Draw.createColorMapLegendBasics "ColorMapLegend" name 0.0 1.0
+                    Expect.isNonEmpty body (sprintf "no legend for colour map %s" name)
+            }
+
+            test "the colour map legend flag lives on the surface, not in the transfer function" {
+                let surface = SurfaceUtils.mk SurfaceType.SurfaceOPC MeshLoaderType.Unkown 100.0 "legend-test"
+                let shown = SurfaceProperties.update surface (SurfaceProperties.Action.SetColorMapLegend true)
+                Expect.isTrue shown.showColorMapLegend "legend not shown"
+                Expect.equal shown.transferFunction surface.transferFunction "toggling the legend changed the transfer function"
+                let hidden = SurfaceProperties.update shown (SurfaceProperties.Action.SetColorMapLegend false)
+                Expect.isFalse hidden.showColorMapLegend "legend not hidden"
+            }
+
+            test "the colour map legend flag round-trips and defaults to off" {
+                let surface = SurfaceUtils.mk SurfaceType.SurfaceOPC MeshLoaderType.Unkown 100.0 "legend-test"
+                let restored : Surface = { surface with showColorMapLegend = true } |> Json.serialize |> Json.deserialize
+                Expect.isTrue restored.showColorMapLegend "flag lost"
+                let json =
+                    match Json.serialize { surface with showColorMapLegend = true } with
+                    | Object properties -> Object (Map.remove "showColorMapLegend" properties)
+                    | other -> other
+                let older : Surface = Json.deserialize json
+                Expect.isFalse older.showColorMapLegend "a scene without the flag should load with the legend off"
             }
         ]

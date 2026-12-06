@@ -12,9 +12,9 @@ legend straight from the view and rearrange the tiles.
 | Dip & Strike | `Dip angle [°]` | *show legend* in the Dip&Strike ColorLegend panel | *Dip&Strike ColorLegend* panel → *show legend* |
 | [Color by Category](ColorByCategory.md) | attribute and unit, or the surface layer name | Color by Category enabled, *show legend* ticked, attribute numeric or cyclic | *Color by Category* panel → *show legend* |
 | Surface scalar | `<scalar layer> — <surface>` | a single surface is selected, it has a selected scalar layer, and that layer's *show legend* is ticked | *Scalars ColorLegend* panel of the surface → *show legend* |
-| Surface color map | `Color Map — <surface>` | a single surface is selected, its Transfer Function is *Ramp*, and *show legend* is ticked | surface's *Properties* panel, Color Map section → *show legend* |
+| Surface color map | `Color Map — <surface>` | a single surface is selected, its Transfer Function is *Ramp*, a Secondary Texture is loaded, the Texture Combiner is not *Primary* (so the colour map's colours are on screen), and *show legend* is ticked | surface's *Properties* panel, Color Map section → *show legend* |
 | Projected image | `<image file> · <channel>` | a projected image is selected and its legend toggle is on | projected image's edit panel → *Show color legend* |
-| [Surface comparison](SurfaceComparison.md) | `Distance [m] — <area>` | a comparison area with statistics is selected | Surface Comparison → paint brush icon in the area's row |
+| [Surface comparison](SurfaceComparison.md) | `Distance [m] — <area>` | a comparison area with statistics is selected | Surface Comparison → paint brush icon in the area's row (greyed out until the area's statistics are computed) |
 
 The depth legend of the instrument view is not part of the dock. Its *show legend* also
 switches the depth coloring on and off, so it has no close button.
@@ -58,7 +58,9 @@ buttons take mouse input.
   [`ViewerGUI.fs`](../src/PRo3D.Viewer/Viewer/ViewerGUI.fs). There is one `LegendTile` per
   legend. Its `header` is `None` while the legend is hidden, otherwise it holds the title
   and the close message. Tile DOM nodes are built once; the dock only re-lists the
-  visible ones in `colorLegendOrder` and puts swap buttons between them.
+  visible ones in `colorLegendOrder` and puts swap buttons between them. Which tiles are
+  visible is reduced to an `int` bit mask of `header.IsSome` first, so a header that only
+  changes its title (renaming a surface, switching a channel) does not rebuild the dock.
 - Close messages set the visibility explicitly rather than toggling it, so a double click
   cannot show the legend again: `FalseColorLegendApp.SetUseFalseColors`,
   `SurfaceProperties.SetColorMapLegend` (surface color map),
@@ -67,10 +69,18 @@ buttons take mouse input.
   legend stays hidden when its statistics are recomputed.
 - The surface color map legend has no `FalseColorsModel` of its own — its range and LUT
   name live only on `Surface.transferFunction.tf` (`ColorMaps.TF.Ramp(min,max,name)`, set
-  via the *Min*/*Max*/*Color Map* controls), so there is nothing to keep in sync. Its
-  gradient is drawn by `FalseColorLegendApp.Draw.createColorMapLegendBasics`, which shares
-  the named-image rendering path of `createFalseColorLegendBasics` via the private
-  `legendBody` helper.
+  via the *Min*/*Max*/*Color Map* controls), so there is nothing to keep in sync. Whether
+  it is shown is `Surface.showColorMapLegend` (saved with the scene, default off). It is a
+  field of `Surface`, not of `transferFunction`: the render path binds `transferFunction`
+  whole, and toggling the legend must not invalidate the surface's texture bindings.
+- The color map tile depends only on `(min, max, name)` of the ramp, held as a
+  `ValueOption` of a struct tuple, which binds compare by value. Moving the *Blend Factor*
+  slider replaces `transferFunction` but leaves that value equal, so the legend is not
+  redrawn. Its gradient is drawn by `FalseColorLegendApp.Draw.createColorMapLegendBasics`,
+  which shares the named-image rendering path of `createFalseColorLegendBasics` via the
+  private `legendBody` helper. The gradient stops of each LUT image are decoded once and
+  cached (`colorMapStops`). A colour map name without an embedded legend image (a scene
+  can name any) draws an empty tile and logs a warning, instead of throwing.
 - Each ramp's SVG gradient needs a document-unique id: `DnsLegend`,
   `ColorByCategoryLegend`, `ScalarLegend`, `ColorMapLegend`, `ProjectedLegend`,
   `ComparisonLegend`.
