@@ -116,6 +116,32 @@ and with an OPC that carries per-vertex layers, the same rows gain them:
 `no-hit` means the ray missed the body — a real answer about a pixel off the limb, not an error,
 and it does not fail the run. `no-image`, `no-pointing` and `bad-input` do.
 
+## Progress and run log
+
+A long input is not logged row by row. While the rays are cast, one status line shows how far
+the run is:
+
+```
+[unproject] 12345/50000 (24.7%), 9870 hit, 2475 no-hit, 1m 05s, ~3m 20s left
+```
+
+- **hit / no-hit** — the ray met the surface / passed the limb. Rows that failed for another
+  reason (`bad-input`, `no-image`, `no-pointing`) are added as `, N failed`.
+- **On a terminal** the line updates in place a few times a second, cut to the console width.
+  If a warning is logged during the run, it is kept and the progress continues on the line
+  below it. **Redirected to a file**, the line is written once per 10 %.
+- **Time left** appears once 1 % of the rows and 2 s are done, and is high at first: the first
+  rays load the shape model's kd-trees from disk, later ones reuse them.
+
+The rows that did not resolve are summarised once at the end, per status, with the first line
+numbers and the reasons — every distinct reason for `no-image` and `no-pointing` (one per image), the first five for `no-hit` and `bad-input`. Every
+row's own status is in the `status` column of the output:
+
+```
+[unproject] 2475 row(s) no-hit, first at line(s) 2, 3, 9, 14, 15, ...
+[unproject]   pixel (5, 5) of ASP_..._NIR1_0.tif does not meet the surface
+```
+
 ### Attributes
 
 Where the OPC ships per-vertex `*.aara` layers (see [VertexAttributes.md](./VertexAttributes.md))
@@ -140,7 +166,9 @@ columns.
 east-positive, as `CooTransformation` returns it.
 
 `lat_deg`, `lon_deg` and `alt_m` are derived via SPICE from the intersection point, not read
-from the shape model. A body with no known coordinate convention leaves these three columns
+from the shape model. `alt_m` is geometric and depends on the body: height above the
+reference spheroid, or on Dimorphos the radius from the centre - see
+[HeightReference.md](HeightReference.md). It is not the potential-based `Elevation` layer. A body with no known coordinate convention leaves these three columns
 empty.
 
 For the shape model's own values, use its attribute columns instead: `Elevation`, and the radius
@@ -159,7 +187,7 @@ in `LonLatRad_z`.
 | `--observer <name>` | observing spacecraft; by default derived per image from its instrument |
 | `--kernel <file>` | explicit metakernel, overriding the sidecar's declaration |
 | `--kernel-root <dir>` | SPICE kernel tree; overrides `$PRO3D_SPICE_KERNELS` |
-| `--method spice\|mbi` | projection method (default `mbi`) |
+| `--method spice\|spice-aimed\|mbi\|mbi-spice-range` | orientation source (default `mbi`; the viewer defaults to Spice, which is `spice` here): `spice` = SPICE only, SPK position and the instrument's own frame (CK × frames kernel), not aimed; `spice-aimed` = SPICE position and spacecraft attitude turned onto the target (what `spice` was before); `mbi` = the sidecar's `SC_QUAT` and `TRG_POS`; `mbi-spice-range` = `SC_QUAT` with the SPICE range, for sidecars without `TRG_POS` (see [MultiImageProjection.md](MultiImageProjection.md#if-an-image-does-not-land-on-the-terrain)) |
 | `--pixel-convention image\|fits` | how the input addresses pixels — see below |
 | `--config <file>` | JSON supplying any of the above; explicit flags win |
 

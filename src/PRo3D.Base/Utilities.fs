@@ -283,6 +283,15 @@ module Shader =
         [<GLSLIntrinsic("(gl_DepthRange.far - gl_DepthRange.near)")>]
         let depthDiff()  : float32 = onlyInShaderCode ""
 
+        /// The world-unit depth offset annotations are drawn with (the drawing config's
+        /// getOffset). Shared with the CPU occlusion test so selection agrees with the screen.
+        let annotationWorld = 0.1
+
+        /// World-unit offset -> the clip-space value of the DepthOffset uniform, which
+        /// depthOffsetFS subtracts from clip z before the perspective divide. The one place
+        /// this conversion lives; the CPU occlusion test (DrawingApp.pointVisible) uses it too.
+        let toClip (depthWorld : float) = depthWorld / (100.0 - 0.1)
+
         let depthOffsetFS (v : VertexDepth) =
             fragment {
                 let depthOffset = uniform.DepthOffset
@@ -667,8 +676,10 @@ module Shader =
                     let X = fpt.X < -1.0f + threshold || fpt.X > 1.0f - threshold
                     let Y = fpt.Y < -1.0f + threshold || fpt.Y > 1.0f - threshold
                     let Z = fpt.Z < -1.0f + threshold 
+                    // a fixed colour, not just the red channel: as an overlay the border has
+                    // to show over anything below it, including the yellow equator line
                     if X || Y || Z then  
-                        color.X <- 1.0f
+                        color <- V4f(1.0f, 0.0f, 0.0f, color.W)
                         
             return color
         }
@@ -855,7 +866,29 @@ module Shader =
         }
 
 
-    let depthCalculation2 (v : FootPrintVertex) =
+    type SurfaceColorVertex =
+        {
+            [<Color>]                     c  : V4f
+            [<Semantic("SurfaceColor")>]  sc : V4f
+        }
+
+    /// Keeps the surface colour as it is before lighting, for overlays that tint the
+    /// terrain (depthCalculation2) but must stay readable in shadow.
+    let surfaceColor (v : SurfaceColorVertex) =
+        fragment {
+            return { v with sc = v.c }
+        }
+
+    type DepthVertex =
+        {
+            [<Color>]                     c   : V4f
+            [<Semantic("FootPrintProj")>] tc0 : V4f
+            [<Semantic("SurfaceColor")>]  sc  : V4f
+        }
+
+    /// Depth false colour: tints the UNLIT surface colour (see surfaceColor), so the hue
+    /// stays readable on the night side and in cast shadows.
+    let depthCalculation2 (v : DepthVertex) =
         fragment {     
             let mutable color = v.c
             if uniform?DepthVisible then
@@ -863,7 +896,7 @@ module Shader =
 
                 let hue = mapFalseColors depth 
                 let c = hsv2rgb ((clamp 0.0f 255.0f hue)/ 255.0f ) 1.0f 1.0f 
-                let texColor = v.c * V4f(c.X, c.Y, c.Z, 1.0f)
+                let texColor = v.sc * V4f(c.X, c.Y, c.Z, 1.0f)
                 color <- texColor
 
             return color
@@ -921,7 +954,7 @@ module Sg =
         |> Sg.uniform "PointSize" pointSize
         |> Sg.uniform "SingleColor" color
         |> Sg.uniform "DepthOffset" (
-              offset |> AVal.map (fun depthWorld -> depthWorld / (100.0 - 0.1)))
+              offset |> AVal.map Shader.DepthOffset.toClip)
         |> Sg.effect [singleColorPointsEffect.Value]
     
     //## LINES ##
@@ -951,7 +984,7 @@ module Sg =
         |> Sg.noEvents
         |> Sg.effect [stableLinesHelperEffect]                            
         |> Sg.uniform "LineWidth" width
-        |> Sg.uniform "DepthOffset" (offset |> AVal.map (fun depthWorld -> depthWorld / (100.0 - 0.1))) 
+        |> Sg.uniform "DepthOffset" (offset |> AVal.map Shader.DepthOffset.toClip) 
 
     let drawLines (points: aval<V3d[]>) (offset: aval<float>) (color: aval<C4b>) (width: aval<float>) (trafo: aval<Trafo3d>) : ISg<_> = 
         let edges = edgeLines false points trafo
@@ -1565,6 +1598,14 @@ module ScreenshotUtilities =
             (downloadClientStatisticsAsync baseAddress httpClient CancellationToken.None)
                 .GetAwaiter().GetResult()
 
+        /// The scene a screenshot of the main view must ask the render server for: the first of
+        /// `candidates` (the main view's render controls, newest first) that the server still
+        /// renders. The server lists every live render control - the main view, the instrument
+        /// view, each page and iframe showing one - in no particular order, so its list alone
+        /// cannot say which is the main view. None: no main view is live.
+        let tryChooseScene (candidates : list<string>) (live : list<ClientStatistics>) =
+            candidates |> List.tryFind (fun c -> live |> List.exists (fun s -> s.name = c))
+
         let getScreenshotUrl baseAddress clientStatistic width height =                                
 
             let screenshot = sprintf "%s/rendering/screenshot/%s?w=%d&h=%d&samples=4" baseAddress clientStatistic.name width height
@@ -1608,12 +1649,36 @@ module JsInterop =
     let escapePath (s : string) =
         s.Replace("\\", "\\\\")
 
+    /// Any text as a single-quoted JavaScript string literal, for code in a
+    /// clientEvent: backslashes, quotes and line breaks are escaped (the default JSON
+    /// encoder writes ' and " as ' / "), so it never ends the literal nor
+    /// breaks the attribute aardvark.media sends.
+    let stringLiteral (s : string) =
+        let json = System.Text.Json.JsonSerializer.Serialize(s)
+        "'" + json.Substring(1, json.Length - 2) + "'"
+
 module Electron =
+    // stringLiteral, not escapePath: a path may hold a quote (/Users/o'neil/...), e.g.
+    // a folder the user chose, which would end a '%s' literal and break the click
     let openPath (s : string) =
-        sprintf "top.aardvark.electron.shell.openPath('%s');" (JsInterop.escapePath s)
-    
+        sprintf "top.aardvark.electron.shell.openPath(%s);" (JsInterop.stringLiteral s)
+
     let showItemInFolder (s : string) =
-        sprintf "top.aardvark.electron.shell.showItemInFolder('%s');" (JsInterop.escapePath s)
+        sprintf "top.aardvark.electron.shell.showItemInFolder(%s);" (JsInterop.stringLiteral s)
+
+/// Copy to the clipboard from a click, in the page: no round trip to the server.
+module Clipboard =
+    /// clientEvent "onclick" code for an icon: copies `text`, shows a check mark on the
+    /// icon for a second (then `iconClass` again), and stops the click there, so a
+    /// clickable row around the icon (e.g. select on click) does not get it.
+    /// navigator.clipboard first; the hidden-textarea copy where it is not available.
+    let copyOnClick (text : string) (iconClass : string) =
+        let t = JsInterop.stringLiteral text
+        let restore = JsInterop.stringLiteral iconClass
+        "event.stopPropagation(); var el = this; var t = " + t + ";"
+        + " var done = function () { el.className = 'green check icon'; setTimeout(function () { el.className = " + restore + "; }, 1000); };"
+        + " var fallback = function () { var a = document.createElement('textarea'); a.value = t; a.style.position = 'fixed'; a.style.opacity = '0'; document.body.appendChild(a); a.select(); try { document.execCommand('copy'); done(); } finally { document.body.removeChild(a); } };"
+        + " if (navigator.clipboard && navigator.clipboard.writeText) { navigator.clipboard.writeText(t).then(done, fallback); } else { fallback(); }"
 
 module FrustumUtils =
     let withAspect (aspect : float) (frustum : Frustum) =

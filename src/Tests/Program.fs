@@ -20,6 +20,7 @@ let featureTests () : Test =
         PRo3D.Tests.Section09_ViewerConfiguration.tests
         PRo3D.Tests.Section10_Grouping.tests
         PRo3D.Tests.Section12_GisView.tests
+        PRo3D.Tests.InstrumentFovTests.tests
         PRo3D.Tests.Section12_SceneBody.tests
         PRo3D.Tests.Section13_ContourMultitexturing.tests
         PRo3D.Tests.Section14_SurfaceComparison.tests
@@ -28,6 +29,9 @@ let featureTests () : Test =
         PRo3D.Tests.Section19_UndoRedoGroupColor.tests
         PRo3D.Tests.Section20_BooleanOperations.tests
         PRo3D.Tests.Section21_OutcropTraces.tests
+        PRo3D.Tests.Section22_SupportingProfiles.tests
+        PRo3D.Tests.Section23_AnnotationMetadata.tests
+        PRo3D.Tests.Section24_BoxSelection.tests
     ]
 
 let allTests (parameters : TestUtils.TestParameters) : Test =
@@ -38,6 +42,7 @@ let allTests (parameters : TestUtils.TestParameters) : Test =
     // whole suite; per-list testSequenced is not enough, lists still interleave.
     testSequenced <| testList "all tests" [
         // kernel-independent tests (use only the default SPICE kernels)
+        BrokenAnnotationSaveTest.tests()
         GeoJsonRework.Tests.tests()
         AnnotationExportTest.tests()
         EllipseExportTest.tests()
@@ -57,23 +62,40 @@ let allTests (parameters : TestUtils.TestParameters) : Test =
         MapProjectionShaderTest.tests()
         MapProjectionAnnotationFixture.tests()
         PRo3D.Tests.SurfaceEffectSwitchTest.tests()
+        // pro3d-tool render-bookmarks (#871); the rendering part self-skips without GPU/data
+        PRo3D.Tests.SceneRenderTests.tests()
+        // pro3d-tool render-view (#878); the rendering part self-skips without GPU/data
+        PRo3D.Tests.RenderViewTests.tests()
         // map projection view (#772): Dimorphos OPC rendered headless; self-skips without GPU/data
         MapProjectionRenderTest.tests()
+        FillRenderTest.tests()
         PolygonFillTests.tests()
+        FillVolumeTests.tests()
         RegionOpsTests.tests()
+        ContactTopologyTests.tests()
+        MapShellTests.tests()
+        GeologicalMapPersistenceTests.tests()
         RegionFixtureTests.tests()
         AnnotationRegionOpsTests.tests()
         AdaptiveNestingTests.tests()
         VertexEditingTests.tests()
+        GeologicalMapDrawingTests.tests()
 
         // requires the (non-public) HERA kernels; self-skips without them
         HeraSpiceTests.tests()
 
+        // STAC image search: parsing and conventions offline; the live case needs the
+        // HERA kernels (the ops kernel HeraSpiceTests leaves loaded, so no extra swap)
+        // and a STAC catalog in PRO3D_STAC_URL, and self-skips without either
+        StacSearchTests.tests()
+
         // resolves its fixtures from PRO3D_TEST_DATA / --testdatasource; self-skips
         SbmtImportAlignmentTest.tests parameters
+        PolygonCsvImportTests.tests()
 
         ProjectedImageMetadataTest.tests()
         ProjectedImageStackTest.tests()
+        BrightnessContrastTest.tests()
 
         // *.opc.json sidecars; the fixture-backed case self-skips without the data
         OpcSidecarTests.tests()
@@ -87,6 +109,11 @@ let allTests (parameters : TestUtils.TestParameters) : Test =
             DidymosProjectionSpiceTest.tests()
             InstrumentProjectionComparisonTest.tests()
 
+        // projector poses: the geometry cases need no SPICE; the consistency cases load
+        // hera_ops.tm (one more swap, hence after the comparison tests) and self-skip
+        // without kernels or coverage
+        ProjectorPoseTest.tests()
+
         // pro3d-tool verbs. Placed after the kernel-sensitive tests for the same reason
         // they are ordered above: the sun-angles case needs the plan kernel, and every
         // swap degrades DAF handles. It reuses HeraSpiceTests' kernel tracking rather
@@ -98,6 +125,9 @@ let allTests (parameters : TestUtils.TestParameters) : Test =
         // unproject: the pixel addressing and table cases need no data; the shape-model
         // cross-check reuses the same kernel tracking and self-skips without kernels.
         UnprojectTest.tests()
+
+        // LoD frustum cull: pure math on a camera/box taken from a real scene.
+        LodCullTest.tests()
 
         // sample-layers: band readers and discovery need nothing; the shape-model case
         // uses a made-up camera, so it needs the Dimorphos OPC but no kernels or GPU.
@@ -159,6 +189,12 @@ let parseArgs (args : string array) =
 
 [<EntryPoint>]
 let main args =
+    // A fake STAC catalog, not a test run: for the Image Search end to end test and for
+    // trying the feature without the real catalog (docs/StacImageSearch.md, Testing).
+    match Array.toList args with
+    | "--fake-stac" :: rest -> exit (FakeStacCatalog.runStandalone rest)
+    | _ -> ()
+
     // Fixture generation, not a test run: writes the view-plan footprint scene for
     // issue #733 and exits. Defaults into the test-data submodule, which is where
     // the committed fixture lives; see PRo3D.Resources.TestData/cases/viewplan-footprint.
@@ -303,6 +339,20 @@ let main args =
         | Some _ -> printfn "[bench-map] GL runtime created on the main thread"
         | None -> printfn "[bench-map] WARNING: no GL runtime"
         exit (PRo3D.Tests.MapProjectionBenchmark.run ())
+
+    // the geological map showcase (#843): Dimorphos, needs PRO3D_TEST_DATA and a GL context
+    match args |> Array.tryFindIndex ((=) "--make-geomap-showcase") with
+    | Some i ->
+        let outDir =
+            match args |> Array.tryItem (i + 1) with
+            | Some d when not (d.StartsWith "--") -> d
+            | _ ->
+                match TestUtils.Roots.testData None with
+                | Some root -> System.IO.Path.Combine(root, "cases", "geologicalMap")
+                | None -> failwith "set PRO3D_TEST_DATA or pass an output directory"
+        PRo3D.Tests.GeologicalMapShowcase.build outDir |> ignore
+        exit 0
+    | None -> ()
 
     match args |> Array.tryFindIndex ((=) "--make-footprint-scene") with
     | Some i ->

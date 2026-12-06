@@ -34,7 +34,10 @@ module ConfigProperties =
         | SetPreviewIntersectionCursorWorldSize of Numeric.Action
         /// swaps two tiles of the render view's color legend dock
         | SwapColorLegends          of ColorLegendKind * ColorLegendKind
-
+        | ToggleFillReachAuto
+        | SetFillReach              of Numeric.Action
+        | SetShadowBias             of Numeric.Action
+        
 
     let update (model : ViewConfigModel) (act : Action) =
         match act with
@@ -69,6 +72,9 @@ module ConfigProperties =
         | ToggleShowPreviewIntersectionCursor -> { model with showPreviewIntersection = not model.showPreviewIntersection }
         | SetPreviewIntersectionCursorWorldSize a ->  { model with previewIntersectionWorldSize = Numeric.update model.previewIntersectionWorldSize a }
         | SwapColorLegends (a, b) -> { model with colorLegendOrder = ColorLegendKind.swap a b model.colorLegendOrder }
+        | ToggleFillReachAuto -> { model with fillReachAuto = not model.fillReachAuto }
+        | SetFillReach a -> { model with fillReach = Numeric.update model.fillReach a }
+        | SetShadowBias a -> { model with shadowBias = Numeric.update model.shadowBias a }
 
         | Nop -> model
         | _ -> 
@@ -100,7 +106,31 @@ module ConfigProperties =
 
                 let showPreviewIntersection = GuiEx.iconCheckBox model.showPreviewIntersection ToggleShowPreviewIntersectionCursor
                 Html.row "Show Preview Cursor: "       [UI.wrapToolTip DataPosition.Bottom "Shows 3D pointer at surface intersection point" showPreviewIntersection]
-                Html.row "Preview Cursor Size:"        [Numeric.view' [InputBox] model.previewIntersectionWorldSize  |> UI.map SetPreviewIntersectionCursorWorldSize ]   
+                Html.row "Preview Cursor Size:"        [Numeric.view' [InputBox] model.previewIntersectionWorldSize  |> UI.map SetPreviewIntersectionCursorWorldSize ]
+
+                let fillReachTooltip =
+                    // the caps from FillReach.maxAuto itself, so text and behaviour cannot drift
+                    let caps =
+                        [ Planet.Mars; Planet.Earth; Planet.Moon; Planet.Phobos; Planet.Deimos; Planet.Didymos; Planet.Dimorphos ]
+                        |> List.map (fun p -> sprintf "%.0f m on %A" (FillReach.maxAuto p) p)
+                        |> String.concat ", "
+                    sprintf "How far above and below its outline a filled annotation colours the terrain. Auto: half the outline's size, at most %s, %.0f m without a body. Untick to use a fixed reach in metres."
+                        caps (FillReach.maxAuto Planet.None)
+                let fillReachAuto = GuiEx.iconCheckBox model.fillReachAuto ToggleFillReachAuto
+                let fillReachMetres =
+                    model.fillReachAuto |> AVal.map (fun auto ->
+                        if auto then div [] []
+                        else Numeric.view' [InputBox] model.fillReach |> UI.map SetFillReach)
+                    |> AList.ofAValSingle
+                Html.row "Fill Reach (m):" [
+                    UI.wrapToolTip DataPosition.Bottom fillReachTooltip (div [] [ fillReachAuto; text " auto" ])
+                    Incremental.div AttributeMap.Empty fillReachMetres
+                ]
+
+                let shadowBias = Numeric.view' [InputBox] model.shadowBias |> UI.map SetShadowBias
+                Html.row "Shadow Bias (texels):" [
+                    UI.wrapToolTip DataPosition.Bottom "Sun shadows: depth bias in shadow-map texels. Raise it if lit terrain shows shadow speckles (acne); lower it if shadows start too far from their casters." shadowBias
+                ]
             ]
         )
 

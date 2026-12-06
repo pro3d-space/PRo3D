@@ -17,10 +17,13 @@ type ProjectorCamera =
         proj     : Trafo3d
         /// view * proj, i.e. exactly what projectDirect returns.
         full     : Trafo3d
-        /// Distance to the target in metres, from the sidecar.
+        /// Distance from the projector to the target centre in metres, as resolved.
         distance : float
         near     : float
         far      : float
+        /// the body the camera is placed relative to: the image's target, or the
+        /// origin body when SPICE could not place the target (ResolvedProjector.target)
+        target   : string
     }
 
 type ResolvedImage =
@@ -41,6 +44,25 @@ type ResolvedImage =
 /// one implementation. `projectorCamera` in particular encodes failure modes that were
 /// found empirically and are easy to lose in a copy.
 module InstrumentObservation =
+
+    /// Pixel size from the image file itself, for images delivered without the optional
+    /// `<image>.json` statistics sidecar (e.g. AFC images delivered with only the image and its `.mbi.json`).
+    /// A TIFF is read from its header alone; anything else is decoded once.
+    let tryReadImageSize (path : string) : Option<V2i> =
+        try
+            match Path.GetExtension(path).ToLowerInvariant() with
+            | ".tif" | ".tiff" ->
+                use tif = BitMiracle.LibTiff.Classic.Tiff.Open(path, "r")
+                if isNull tif then None
+                else
+                    let w = tif.GetField BitMiracle.LibTiff.Classic.TiffTag.IMAGEWIDTH
+                    let h = tif.GetField BitMiracle.LibTiff.Classic.TiffTag.IMAGELENGTH
+                    if isNull w || isNull h then None
+                    else Some (V2i(w.[0].ToInt(), h.[0].ToInt()))
+            | _ -> Some (PixImage.Load(path).Size)
+        with e ->
+            Log.warn "[InstrumentObservation] could not read the size of %s: %s" path e.Message
+            None
 
     /// Pick the image to project: the one named, else the first the folder yields that
     /// actually has an mbi sidecar behind it.
@@ -72,7 +94,7 @@ module InstrumentObservation =
                 let size =
                     match meta with
                     | _, Some m -> Some (V2i(m.image_width, m.image_height))
-                    | _ -> None
+                    | _ -> tryReadImageSize path
                 Ok { path = path; metadata = meta; mbi = mbi; spiceName = spiceName; size = size }
 
     /// Resolve which metakernel to load. Sidecars routinely name a version that is not on
@@ -115,62 +137,35 @@ module InstrumentObservation =
             Result.Error (sprintf "no sun ephemeris relative to %s in %s at %s"
                               primary renderFrame (time.ToString "o"))
 
-    /// Build the instrument's camera for this observation.
+    /// Build the instrument's camera for this observation, in the body-fixed `referenceFrame`
+    /// of `body` (the body the OPC's coordinates are relative to).
     ///
-    /// The projector trafo comes back as a single view*proj matrix, but rendering needs the
-    /// two separately (stableTrafo relies on the model-view split for precision). The
-    /// projection half is reconstructible from the instrument's frustum, so view falls out
-    /// as full * proj⁻¹.
-    let projectorCamera (nearFar : Option<float * float>)
-                        (observer : string) (referenceFrame : string) (body : string)
+    /// Warnings of the resolved projector (e.g. a TARGET SPICE cannot place) are logged.
+    let projectorCameraWith (instruments : InstrumentProjection.Instruments) (nearFar : Option<float * float>)
+                        (referenceFrame : string) (body : string)
                         (projectionMethod : PRo3D.ImageMapping.ProjectionMethod)
                         (img : ResolvedImage) : Result<ProjectorCamera, string> =
-        // targetPos is in km
-        let distance = img.mbi.targetPos.Length * 1000.0
-        let near, far =
-            match nearFar with
-            | Some (n, f) -> n, f
-            | None -> InstrumentProjection.nearFarForDistance distance
+        match PRo3D.InstrumentProjection.Visualization.resolveProjectorWith instruments
+                nearFar body referenceFrame img.metadata None projectionMethod with
+        | Result.Error e ->
+            Result.Error (sprintf "%s at %s (frame %s): %s"
+                              img.spiceName (img.mbi.obs_date.ToString("o")) referenceFrame e)
+        | Ok p ->
+            for w in p.warnings do Log.warn "[projection] %s" w
+            Ok {
+                view = p.view
+                proj = p.proj
+                full = p.full
+                distance = p.distance
+                near = p.near
+                far = p.far
+                target = p.target
+            }
 
-        match Map.tryFind img.spiceName (InstrumentProjection.instruments near far) with
-        | None -> Result.Error (sprintf "no frustum defined for instrument frame '%s'" img.spiceName)
-        | Some frustum ->
-            let full =
-                PRo3D.InstrumentProjection.Visualization.projectDirectWithNearFar
-                    (Some (near, far)) observer referenceFrame img.metadata
-                    body None projectionMethod
-            match full with
-            | None ->
-                Result.Error (sprintf
-                    "projection did not resolve for %s at %s (frame %s, observer %s). \
-                     Most likely the loaded kernel has no coverage at this epoch."
-                    img.spiceName (img.mbi.obs_date.ToString("o")) referenceFrame observer)
-            // Checking the matrix elements alone is not enough: with no CK coverage the
-            // chain came back with finite entries but a camera sitting exactly on the
-            // target, so the body centre projected to w = 0 and only the perspective
-            // divide produced the NaN. Test the thing we actually rely on.
-            | Some full when not (full.Forward.ToArray() |> Array.forall Double.IsFinite)
-                          || not (full.Forward.TransformPosProj V3d.Zero
-                                  |> fun p -> Double.IsFinite p.X && Double.IsFinite p.Y && Double.IsFinite p.Z) ->
-                // A non-finite matrix is worse than no matrix: it renders a blank frame,
-                // which reads as "the geometry is wrong" rather than "the pointing never
-                // resolved". Observed with the spice method at epochs where the frame chain
-                // has no CK coverage yet something still returned Some rather than None.
-                Result.Error (sprintf
-                    "projection resolved to a non-finite matrix for %s at %s (frame %s). \
-                     The kernel most likely lacks coverage for this frame chain and the \
-                     failure was not reported as such."
-                    img.spiceName (img.mbi.obs_date.ToString("o")) referenceFrame)
-            | Some full ->
-                let proj = Frustum.projTrafo frustum
-                Ok {
-                    view = full * proj.Inverse
-                    proj = proj
-                    full = full
-                    distance = distance
-                    near = near
-                    far = far
-                }
+    /// projectorCameraWith at the kernels' instrument values (the tools).
+    let projectorCamera (nearFar : Option<float * float>) (referenceFrame : string) (body : string)
+                        (projectionMethod : PRo3D.ImageMapping.ProjectionMethod) (img : ResolvedImage) =
+        projectorCameraWith Map.empty nearFar referenceFrame body projectionMethod img
 
     /// Where the image coordinate system's origin sits and which way rows count.
     type PixelOrigin =

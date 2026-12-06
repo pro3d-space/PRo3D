@@ -277,7 +277,11 @@ let discoverObservations (folder : string) : list<ObservationFiles> =
                         Some [ for b in arr.EnumerateArray() do
                                  match tryString b "file_path" with
                                  | Some f when not (String.IsNullOrWhiteSpace f) ->
-                                     yield Path.Combine(folder, Path.GetFileName f), tryString b "label", tryNumber b "wavelength"
+                                     // the declared name, or the same stem with the extension actually delivered
+                                     let file =
+                                         InstrumentMetadata.tryResolveBandFile folder f
+                                         |> Option.defaultValue (Path.Combine(folder, Path.GetFileName f))
+                                     yield file, tryString b "label", tryNumber b "wavelength"
                                  | _ -> () ]
                     | _ -> None)
                 |> Option.defaultValue []
@@ -561,11 +565,13 @@ let run (o : SampleLayersOptions) : int =
     let projectionMethod =
         match (if isNull o.method then "mbi" else o.method).ToLowerInvariant() with
         | "spice" -> Some ProjectionMethod.Spice
+        | "spice-aimed" -> Some ProjectionMethod.SpiceAimed
         | "mbi" -> Some ProjectionMethod.MbiBased
+        | "mbi-spice-range" -> Some ProjectionMethod.MbiAttitudeSpiceRange
         | _ -> None
 
     match projectionMethod with
-    | None -> Log.error "unknown --method '%s' (expected spice or mbi)" o.method; 1
+    | None -> Log.error "unknown --method '%s' (expected spice, spice-aimed, mbi or mbi-spice-range)" o.method; 1
     | Some projectionMethod ->
 
     if String.IsNullOrWhiteSpace o.opc || not (Directory.Exists o.opc) then Log.error "OPC directory not found: %s" o.opc; 1
@@ -670,7 +676,7 @@ let run (o : SampleLayersOptions) : int =
         let observer =
             if not (String.IsNullOrWhiteSpace o.observer) then o.observer
             else InstrumentProjection.instrument2CameraSource img.mbi.instrument
-        match InstrumentObservation.projectorCamera None observer frame body projectionMethod img with
+        match InstrumentObservation.projectorCamera None frame body projectionMethod img with
         | Result.Error e -> fail e
         | Ok cam ->
         match InstrumentObservation.sunDirection frame body img.mbi.obs_date with
@@ -729,7 +735,7 @@ let run (o : SampleLayersOptions) : int =
     manifest.["body"] <- JsonValue.Create body
     manifest.["frame"] <- JsonValue.Create frame
     manifest.["kernel"] <- JsonValue.Create kernel
-    manifest.["method"] <- JsonValue.Create (if projectionMethod = ProjectionMethod.Spice then "spice" else "mbi")
+    manifest.["method"] <- JsonValue.Create (match projectionMethod with ProjectionMethod.Spice -> "spice" | ProjectionMethod.SpiceAimed -> "spice-aimed" | ProjectionMethod.MbiAttitudeSpiceRange -> "mbi-spice-range" | _ -> "mbi")
     manifest.["occlusionToleranceMetres"] <- JsonValue.Create o.occlusionTolerance
     manifest.["vertices"] <- JsonValue.Create vertices.positions.Length
     let attrs = JsonArray()

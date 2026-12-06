@@ -111,6 +111,37 @@
     color: var(--topbar-text-dim) !important;
 }
 
+/* Main-menu lists capped to the window (TopMenu.fitMenusToWindow, docs/MainMenu.md).
+   The explicit ::-webkit-scrollbar styling makes Chromium draw a permanent scrollbar instead of
+   macOS's overlay one, which stays hidden until you scroll - so a long list shows it scrolls.
+   Chromium ignores ::-webkit-scrollbar as soon as a standard scrollbar-color/-width applies, and
+   Fomantic (aardvark.media) sets `body .ui { scrollbar-color: ...; scrollbar-width: thin }`
+   (scrollbar-color inherits into the menus), so both are reset to `auto` here. */
+.pro3d-topbar .ui.menu .ui.dropdown .menu.pro3d-menu-scroll {
+    overflow-x: hidden;
+    overflow-y: auto;
+    scrollbar-color: auto;
+    scrollbar-width: auto;
+}
+
+.pro3d-topbar .menu.pro3d-menu-scroll::-webkit-scrollbar {
+    width: 10px;
+}
+
+.pro3d-topbar .menu.pro3d-menu-scroll::-webkit-scrollbar-track {
+    background: rgba(255, 255, 255, 0.04);
+}
+
+.pro3d-topbar .menu.pro3d-menu-scroll::-webkit-scrollbar-thumb {
+    background: rgba(255, 255, 255, 0.35);
+    border: 2px solid var(--topbar-bg-raised);
+    border-radius: 5px;
+}
+
+.pro3d-topbar .menu.pro3d-menu-scroll::-webkit-scrollbar-thumb:hover {
+    background: rgba(255, 255, 255, 0.55);
+}
+
 /* the recent-scenes popup of the Scene menu */
 .pro3d-topbar .ui.popup {
     background: var(--topbar-bg-raised);
@@ -334,11 +365,66 @@ div.fullwidth.textcontainer > input {
     /* the render body sets pointer-events off for its other overlays */
     pointer-events: auto;
     user-select: none;
-    /* 17 buttons + 3 dividers + the panel gap is ~590px tall; scroll rather than
-       overflow the view when the render dock is short (small window, tall dock). */
+    /* 17 buttons + 3 dividers + the panel gap is ~590px tall: the tool panel scrolls
+       rather than overflow the view when the render dock is short (small window, tall
+       dock). The rail itself does not clip: the light and camera choices open to the
+       left of it (.pro3d-flyout-choices). */
     max-height: calc(100% - 20px);
+}
+
+/* light and camera: never scrolled away */
+.pro3d-toolstrip-nav {
+    flex-shrink: 0;
+}
+
+/* the interaction tools: shrink and scroll inside the rail's max-height */
+.pro3d-toolstrip-tools {
+    min-height: 0;
+    flex: 0 1 auto;
     overflow-y: auto;
     overflow-x: hidden;
+}
+
+/* A strip button that shows the current choice and opens the others to its left
+   (ViewerGUI ToolStrip.flyout). The small triangle in its lower left corner says it
+   opens. */
+.pro3d-flyout {
+    position: relative;
+}
+
+.pro3d-toolstrip .pro3d-flyout-main {
+    position: relative;
+}
+
+.pro3d-toolstrip .pro3d-tool i.icon.pro3d-flyout-caret {
+    position: absolute;
+    left: 1px;
+    bottom: 1px;
+    font-size: 8px;
+    opacity: 0.85;
+}
+
+.pro3d-flyout-choices {
+    display: none;
+    position: absolute;
+    right: calc(100% + 10px);
+    top: 50%;
+    transform: translateY(-50%);
+    flex-direction: row;
+    gap: 2px;
+    padding: 5px 6px;
+    border-radius: 8px;
+    background: rgba(24, 25, 27, 0.92);
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    z-index: 1001;
+}
+
+.pro3d-flyout.open .pro3d-flyout-choices {
+    display: flex;
+}
+
+.pro3d-toolstrip .pro3d-flyout-choices .pro3d-tool {
+    margin: 0 1px;
 }
 
 /* One panel. Both panels share button width and padding, so the icon columns of
@@ -547,4 +633,103 @@ div.fullwidth.textcontainer > input {
 
 .pro3d-legend-swap .icon {
     margin: 0;
+}
+
+/* Two-handle range slider of the Projected Images library filters
+   (DualRangeSlider.fs: the library filters and an image's display range): two range inputs over one track. Only the
+   thumbs take the mouse, so either can be grabbed where they do not overlap. */
+/* the time filter's bounds (Projected Images › Filters): a dark field like the
+   numeric input boxes, white text, the browser's calendar icon kept visible */
+.pro3d-time-input {
+    flex: 1;
+    min-width: 0;
+    padding: 2px 4px;
+    color: white;
+    background: rgba(0, 0, 0, 0.3);
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    border-radius: .28571429rem;
+    color-scheme: dark;
+    font-size: 0.9em;
+}
+
+.pro3d-dual-range {
+    position: relative;
+    height: 20px;
+    min-width: 80px;
+}
+
+.pro3d-dual-range-track,
+.pro3d-dual-range-fill {
+    position: absolute;
+    top: 8px;
+    height: 4px;
+    border-radius: 2px;
+}
+
+.pro3d-dual-range-track {
+    left: 0;
+    right: 0;
+    background: rgba(255, 255, 255, 0.2);
+}
+
+.pro3d-dual-range-fill {
+    background: rgba(255, 255, 255, 0.45);
+}
+
+/* a filter that hides rows: the same amber as its label */
+.pro3d-dual-range.active .pro3d-dual-range-fill {
+    background: #e3b341;
+}
+
+.pro3d-dual-range input[type=range] {
+    position: absolute;
+    left: 0;
+    top: 8px;
+    width: 100%;
+    height: 4px;
+    margin: 0;
+    background: transparent;
+    pointer-events: none;
+    -webkit-appearance: none;
+    appearance: none;
+}
+
+.pro3d-dual-range input[type=range]::-webkit-slider-runnable-track {
+    height: 4px;
+    background: transparent;
+}
+
+.pro3d-dual-range input[type=range]::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    pointer-events: auto;
+    width: 12px;
+    height: 12px;
+    margin-top: -4px;
+    border-radius: 50%;
+    background: #f2f2f2;
+    border: 1px solid #888888;
+    cursor: pointer;
+}
+
+/* the min/max boxes beside a two-handle slider (Selected Image › Properties › Data ›
+   Range): a number input is wider than its 80px box by default and spilled over the
+   slider's left end; fit it to the box */
+.pro3d-range-bound input {
+    width: 100%;
+    box-sizing: border-box;
+}
+
+/* Info line at the top of the GIS and Projected Images panels ("ensure that the correct
+   SPICE kernel ..."): sticks to the top while the panel scrolls. Opaque, so the content
+   scrolling under it does not show through; a muted blue, an info and not a warning. */
+.pro3d-info-bar {
+    position: sticky;
+    top: 0;
+    z-index: 10;
+    padding: 5px 8px;
+    margin-bottom: 4px;
+    font-style: italic;
+    color: white;
+    background: #23384d;
+    border-bottom: 1px solid rgba(120, 170, 220, 0.35);
 }

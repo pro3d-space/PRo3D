@@ -90,7 +90,7 @@ module OpcTextureLayers =
 // come from a sun-side depth pass.
 
 /// Native detector sizes per SPICE instrument frame, from the instrument kernels
-/// (hera_afc_v06.ti: 1020x1020 active pixels). The FOV table lives in
+/// (AFC: 1020x1020 active pixels). The FOV table lives in
 /// PRo3D.Base.InstrumentProjection; pixel counts are not part of a Frustum, hence here.
 ///
 /// HyperScout and ASPECT are the sizes of their delivered products rather than of the raw
@@ -526,9 +526,33 @@ let cameraAt (observer : string) (frame : string) (body : string) (instrument : 
             // so the instrument's real boresight offset (0.145 deg for AFC-1) is included
             // rather than idealised away; for ASPECT the two coincide, its channel frames
             // being a zero-offset TKFRAME of MILANI_SPACECRAFT.
+            // The image axes in the instrument frame, chosen exactly as the viewer's SPICE
+            // source chooses them (InstrumentProjection.imageAxes); without them (no CK of
+            // the observer) the specialTrafos entry applied to the instrument frame.
+            let mounting =
+                match InstrumentProjection.imageAxes instrument observer time with
+                | Ok (c, notes) ->
+                    for n in notes do Log.warn "[camera] %s" n
+                    // viewTrafoOfBasis -x -y z has camera axes (-X, -Y, -Z) of the
+                    // instrument, i.e. maps instrument p to -p; the camera C needs C^T p,
+                    // so the mounting is -C^T (det -1 like every specialTrafos entry)
+                    let toCamera = M33d.FromRows(-c.C0, -c.C1, -c.C2)
+                    Some (Trafo3d(M44d toCamera, M44d toCamera.Transposed))
+                | Result.Error e ->
+                    // specialTrafos describe a SPACECRAFT-attitude camera; on the instrument
+                    // frame they are only right for instruments without a layout (for AFC
+                    // they would roll the frame by 90 degrees), so a layout wins here
+                    match Map.tryFind instrument InstrumentProjection.imageLayouts with
+                    | Some layout ->
+                        Log.warn "[camera] %s -- using the instrument kernel's pixel layout unchecked" e
+                        let c = fst (InstrumentProjection.layoutCamera layout)
+                        let toCamera = M33d.FromRows(-c.C0, -c.C1, -c.C2)
+                        Some (Trafo3d(M44d toCamera, M44d toCamera.Transposed))
+                    | None ->
+                        Log.warn "[camera] %s -- using the specialTrafos mounting" e
+                        Map.tryFind instrument InstrumentProjection.specialTrafos
             let view =
-                match CooTransformation.getRotationTrafo instrument frame time,
-                      Map.tryFind instrument InstrumentProjection.specialTrafos with
+                match CooTransformation.getRotationTrafo instrument frame time, mounting with
                 | Some instrumentToBody, Some mounting ->
                     let m = instrumentToBody.Forward.UpperLeftM33()
                     // Every mounting keeps the camera's Z, so the boresight is the
@@ -563,9 +587,11 @@ let cameraAt (observer : string) (frame : string) (body : string) (instrument : 
                     let boresight = (lookAt - pos).Normalized
                     let up = if abs (Vec.dot boresight V3d.OOI) > 0.98 then V3d.OIO else V3d.OOI
                     Some (CameraView.lookAt pos lookAt up |> CameraView.viewTrafo)
+            // the instrument's row order, as every projector of it has (ProjectorRequest.flipRows)
+            let flip = if InstrumentProjection.defaultFlipRows instrument then InstrumentProjection.rowFlip else Trafo3d.Identity
             Ok {
                 view = view |> Option.defaultValue Trafo3d.Identity
-                proj = Frustum.projTrafo frustum
+                proj = flip * Frustum.projTrafo frustum
                 distance = distance
                 aspect = (frustum.right - frustum.left) / (frustum.top - frustum.bottom)
             }
@@ -649,9 +675,48 @@ let private imageForMbiArgument (path : string) : Result<string * string, string
     elif File.Exists full then Ok (dir, name)
     else Result.Error (sprintf "not found: %s" full)
 
+/// How `--mbi` turns a sidecar into a camera (`--method`).
+type MbiCameraMethod =
+    /// a viewer orientation source
+    | Viewer of ProjectionMethod
+    /// SC_QUAT at the SPICE spacecraft position, unaimed (ProjectorPose.SidecarAttitudeSpicePosition)
+    | SpicePosition
+
+let parseMbiCameraMethod (s : string) : Result<MbiCameraMethod, string> =
+    match (if isNull s then "" else s.Trim().ToLowerInvariant()) with
+    | "" | "mbi" -> Ok (Viewer ProjectionMethod.MbiBased)
+    | "mbi-spice-range" -> Ok (Viewer ProjectionMethod.MbiAttitudeSpiceRange)
+    // "spice" is the viewer's Spice source: SPK + CK x FK, not aimed (= spice-instrument)
+    | "spice" | "spice-instrument" -> Ok (Viewer ProjectionMethod.Spice)
+    | "spice-aimed" -> Ok (Viewer ProjectionMethod.SpiceAimed)
+    | "mbi-spice-position" -> Ok SpicePosition
+    | other -> Result.Error (sprintf "unknown --method '%s' (expected mbi, mbi-spice-position, mbi-spice-range, spice, spice-instrument or spice-aimed)" other)
+
+/// A camera from an explicit ProjectorPose, through the same resolver the viewer uses.
+let private poseCamera (pose : ProjectorPose) (frame : string) (body : string) (img : ResolvedImage) =
+    InstrumentProjection.resolve {
+        instrument  = img.spiceName
+        spacecraft  = InstrumentProjection.instrument2CameraSource img.mbi.instrument
+        target      = img.mbi.target |> Option.defaultValue body
+        origin      = body
+        originFrame = frame
+        time        = img.mbi.obs_date
+        pose        = pose
+        boresight   = None
+        nearFar     = None
+        fov         = None
+        flipRows    = InstrumentProjection.defaultFlipRows img.spiceName
+    }
+    |> Result.mapError (fun e -> sprintf "%s at %s (frame %s): %s" img.spiceName (img.mbi.obs_date.ToString "o") frame e)
+    |> Result.map (fun p ->
+        for w in p.warnings do Log.warn "[projection] %s" w
+        ({ view = p.view; proj = p.proj; full = p.full; distance = p.distance; near = p.near; far = p.far; target = p.target }
+            : ProjectorCamera))
+
 /// The camera an existing observation was taken with, straight out of the viewer's own
-/// projection path (`InstrumentObservation.projectorCamera` -> `Visualization.projectDirect`).
-let cameraFromMbi (observer : string) (frame : string) (body : string)
+/// projection path (`InstrumentObservation.projectorCamera` -> `Visualization.projectDirect`),
+/// or -- for `--method mbi-spice-position` -- an explicit pose through the same resolver.
+let cameraFromMbi (frame : string) (body : string) (method : MbiCameraMethod)
                   (mbiPath : string) : Result<MbiObservation, string> =
     match imageForMbiArgument mbiPath with
     | Result.Error e -> Result.Error e
@@ -659,7 +724,11 @@ let cameraFromMbi (observer : string) (frame : string) (body : string)
         match InstrumentObservation.resolveImage folder (Some imageFile) with
         | Result.Error e -> Result.Error e
         | Ok img ->
-            match InstrumentObservation.projectorCamera None observer frame body ProjectionMethod.MbiBased img with
+            let camera =
+                match method with
+                | Viewer m -> InstrumentObservation.projectorCamera None frame body m img
+                | SpicePosition -> poseCamera (ProjectorPose.SidecarAttitudeSpicePosition img.mbi.sc_quat) frame body img
+            match camera with
             | Result.Error e -> Result.Error e
             | Ok cam ->
                 match Map.tryFind img.spiceName (InstrumentProjection.instruments cam.near cam.far) with
@@ -700,7 +769,7 @@ let processImage (runtime : IRuntime) (o : SimulateImageOptions)
     // the instrument then comes from that sidecar too (see MbiObservation).
     let observation =
         if String.IsNullOrWhiteSpace cameraSource then Ok None
-        else cameraFromMbi observer frame body cameraSource |> Result.map Some
+        else parseMbiCameraMethod o.method |> Result.bind (fun m -> cameraFromMbi frame body m cameraSource) |> Result.map Some
 
     // the image to project, and its own projector
     let projected =
@@ -708,7 +777,7 @@ let processImage (runtime : IRuntime) (o : SimulateImageOptions)
         else
             imageForMbiArgument o.project
             |> Result.bind (fun (dir, file) ->
-                cameraFromMbi observer frame body o.project
+                cameraFromMbi frame body (Viewer ProjectionMethod.MbiBased) o.project
                 |> Result.map (fun obs -> Some (Path.Combine(dir, file), obs.camera.view * obs.camera.proj)))
 
     let useStackShader =
@@ -821,10 +890,17 @@ let processImage (runtime : IRuntime) (o : SimulateImageOptions)
                             [| { Sg.ProjectedStackLayer.trafo = Some projector
                                  minMax = V2f(0.0f, 1.0f)
                                  texturePath = imagePath
-                                 channel = 0 } |]
+                                 channel = 0
+                                 brightnessContrast = V2f.OI
+                                 // grey values of a Float 0..1 range: the identity, so the
+                                 // render compares to the source image DN for DN
+                                 falseColor = false
+                                 colorMap = 0
+                                 dataType = 2 } |]
                         | _ -> [||])
                 stackCoverageEnabled = AVal.constant false
                 hoveredProjection = AVal.constant None
+                stackFocus = AVal.constant (-1, 1.0f)
                 windingCorrection = AVal.constant false
                 sunDirection = AVal.constant (Some sun)
                 sunLightEnabled = AVal.constant true
@@ -910,13 +986,14 @@ let processImage (runtime : IRuntime) (o : SimulateImageOptions)
                 do! DefaultSurfaces.constantColor C4f.Black
                 do! ImageProjection.Shaders.stableImageProjectionStack
             }
-            |> Sg.texture "ProjectedStackTextures"
-                (PRo3D.InstrumentProjection.Visualization.createProjectedStackTextureArray
-                    runtime (AVal.constant [| imagePath, 0 |]))
+            |> (let stack =
+                    PRo3D.InstrumentProjection.Visualization.createProjectedStackTextureArray
+                        runtime (AVal.constant [| imagePath, 0 |])
+                Sg.texture "ProjectedStackTextures" (stack |> AVal.map (fun s -> s.texture))
+                >> Sg.uniform "ProjectedStackSlices" (stack |> AVal.map (fun s -> s.slices)))
             |> Sg.uniform' "ProjectedImageOpacity2" 1.0f
-            // same neutralisation as the single-image path, so the two are comparable
-            |> Sg.uniform' "UseFalseColor" false
-            |> Sg.uniform' "DataType" 2
+            // the same neutralisation as the single-image path comes from the layer
+            // itself (stackProjections: falseColor off, DataType Float, range 0..1)
 
         let sg =
             (match projected with
@@ -971,7 +1048,7 @@ let processImage (runtime : IRuntime) (o : SimulateImageOptions)
             }
 
         let verifySidecar (imagePath : string) =
-            match MbiSidecar.verify ctx imagePath (cam.view * cam.proj) observer with
+            match MbiSidecar.verify ctx imagePath (cam.view * cam.proj) with
             | Result.Error e ->
                 Log.warn "[mbi] could not verify the sidecar: %s" e
             | Ok r ->

@@ -70,7 +70,7 @@ OPC needs kd-trees: build them once with [`pro3d-tool kdtree`](./Pro3DTool-KdTre
 | `--observer <name>` | spacecraft; default follows the instrument per image (ASPECT → `MILANI`, else `HERA`) |
 | `--kernel <file>` | explicit metakernel; default is the one the first sidecar names |
 | `--kernel-root <dir>` | SPICE kernel tree; overrides `$PRO3D_SPICE_KERNELS` |
-| `--method <spice\|mbi>` | projection method, as in [`unproject`](./Pro3DTool-Unproject.md) (default `mbi`) |
+| `--method <spice\|spice-aimed\|mbi\|mbi-spice-range>` | projection method, as in [`unproject`](./Pro3DTool-Unproject.md) (default `mbi`) |
 | `--occlusion-tolerance <m>` | how far in front of a vertex something must be to hide it (default `0.05`) |
 
 The body defaults to the images' own target, not a fixed name: Dimorphos frames sampled in
@@ -219,7 +219,7 @@ this page's figures and excerpts.
 > the edge of ASPECT's field. Epochs, positions, sun and roll are planned; the pointing is not,
 > and each sidecar says so (`PRO3DAIM`). Do not use this set to study what the mission will see.
 
-The images also open in the PRo3D viewer (GIS tab → Projected Images → Import Directory, one
+The images also open in the PRo3D viewer (Projected Images panel → Import Directory, one
 folder at a time) and project exactly onto the OPC. Dimorphos is 40–50 pixels across in ASPECT
 and HyperScout: real geometry at these ranges, not a flaw.
 

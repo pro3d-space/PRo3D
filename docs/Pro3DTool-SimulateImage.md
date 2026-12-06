@@ -51,7 +51,7 @@ chain rather than only to picture it.
   the body lands at DN 245; the applied gain is logged. Pass `--gain` to fix the exposure
   across a series.
 
-Output is one 8-bit greyscale PNG at the instrument's native size.
+Output is one 8-bit greyscale PNG at the instrument's native size. Rows are written in the **instrument's row order** from its instrument-kernel pixel layout: for the AFC cameras line 0 (the bottom of the frame) first, so the PNG looks upside down in an image viewer and projects correctly with the viewer's default *flip* ([InstrumentFieldOfView.md](./InstrumentFieldOfView.md#where-the-default-comes-from-the-instrument-kernels-pixel-layout)); `--project` reads frames the same way.
 
 ## Options
 
@@ -83,6 +83,7 @@ Output is one 8-bit greyscale PNG at the instrument's native size.
 | `--shadow-bias <v>` | shadow depth bias (default `0.002`) |
 | `--no-lighting` | flat white disk instead of a shaded body — the silhouette, for comparing pointing and shape without shading in the way |
 | `--texture-only` | the OPC's own texture as this camera sees it: no lighting, no de-shading fit |
+| `--method <m>` | with `--mbi`: where the camera comes from. `mbi` (default): the sidecar's `SC_QUAT` and `TRG_POS`. `mbi-spice-position`: `SC_QUAT` at the spacecraft position SPICE gives, **not re-aimed** — for sidecars without `TRG_POS` when the pointing is what you are checking. `mbi-spice-range` / `spice-aimed`: as in the viewer; both put the target on the boresight and so **hide pointing errors**. `spice` (alias `spice-instrument`): SPICE only — SPK position and the instrument's own frame from CK × FK (`pxform(<instrument>, J2000)`), not aimed: the pointing SPICE predicts, frames-kernel misalignment included. Every other option builds the instrument from the spacecraft attitude plus a fixed axis swap and never reads the instrument frame. See [MultiImageProjection.md](./MultiImageProjection.md#the-frames-kernel-instrument-mounting) |
 | `--texture-layer <name|index>` | which texture layer `--texture-only` draws, by name (`DRACO_2`) or index. **Default is the patch's own default layer, which is not necessarily the one a PRo3D scene displays** — a scene stores its own `selectedTexture`. An unmatched name lists what the OPC declares. |
 | `--project <image>` | project this image onto the body through PRo3D's projection shader instead of shading it. With no `--mbi` the camera is that image's own, so the output must reproduce the input |
 | `--project-shader <single|stack>` | which shader `--project` goes through: `single` (default, what sun-angles and the testbeds compose) or `stack` (a one-layer stack — what the viewer renders) |
@@ -277,6 +278,34 @@ image up, clockwise, measured on the test set:
 This is what the instruments see, not an error, and why [`sample-layers`](./Pro3DTool-SampleLayers.md)
 combines images by surface point through each image's own camera. Only the fallback look-at
 camera (no attitude in the kernels) invents a roll (up = body +Z), and warns.
+
+### Image axes (`specialTrafos`)
+
+Which instrument-frame axes become the image's right and up is a fixed table per instrument,
+`InstrumentProjection.specialTrafos` (`src/PRo3D.Base/InstrumentProjection.fs`). It is a signed
+swap of axes, i.e. a turn by a multiple of 90°, not a measured angle. The small measured
+misalignment of an instrument is in the frames kernel and comes in through the instrument
+frame itself (for AFC-1, 0.146° off the spacecraft's +Z; `fk/hera_v16.tf`,
+`TKFRAME_-91110_ANGLES`).
+
+| Instrument | image right | image up | boresight |
+|---|---|---|---|
+| HERA_AFC-1, HERA_HSH | +Y | +X | +Z |
+| HERA_AFC-2 | −Y | −X | +Z |
+| MILANI_ASPECT_NIR1 (all ASPECT channels) | −X | +Y | +Z |
+
+How these were chosen:
+- **AFC-1** matches comet-toolbox's HERA dashboard (<https://comet-toolbox.com/dashboard/hera/>).
+  render-view, which uses the same axes, matches its frames in orientation at eight epochs.
+  The AFC instrument kernel's FOV diagram ("Apparent FOV Layout") draws
+  +X to the right and +Y downward; that layout is this one turned by 90°. Which of the two a
+  real AFC frame shows has not been checked yet (#801).
+- **AFC-2** is AFC-1 turned by 180°.
+- **ASPECT** is not calibrated: its channel frames are zero-offset copies of
+  `MILANI_SPACECRAFT`, and the entry only makes the camera basis right-handed.
+
+The viewer projects images through the same table, so a change to it turns simulated frames
+and projected real frames alike.
 
 ## Caveats
 

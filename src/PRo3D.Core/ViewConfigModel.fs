@@ -140,6 +140,14 @@ type ViewConfigModel = {
 
     /// left-to-right order of the color legend tiles; hidden legends keep their place
     colorLegendOrder        : list<ColorLegendKind>
+
+    // how far above and below its outline an annotation fill may colour terrain (#841):
+    // automatic from outline size and body, or fillReach metres
+    fillReachAuto           : bool
+    fillReach               : NumericInput
+
+    // sun-shadow depth bias, in shadow-map texels (SunShadowMap)
+    shadowBias              : NumericInput
 }
 
 [<CompilationRepresentation(CompilationRepresentationFlags.ModuleSuffix)>]
@@ -219,6 +227,25 @@ module ViewConfigModel =
         format  = "{0:0.00}"
     }
 
+    /// Metres; only used while fillReachAuto is off.
+    let initFillReach = {
+        value   = 10.0
+        min     = 0.0
+        max     = 100000.0
+        step    = 1.0
+        format  = "{0:0.0}"
+    }
+
+    /// Shadow-map texels; the shader slope-scales it per fragment. Higher: less acne,
+    /// shadows start further from their casters. 1.5 leaves no acne on Dimorphos (#878).
+    let initShadowBias = {
+        value   = 1.5
+        min     = 0.0
+        max     = 20.0
+        step    = 0.1
+        format  = "{0:0.0}"
+    }
+
     let current = 4
  
     let initial = {
@@ -242,6 +269,9 @@ module ViewConfigModel =
         showPreviewIntersection = true
         previewIntersectionWorldSize = previewIntersectionWorldSize
         colorLegendOrder = ColorLegendKind.all
+        fillReachAuto = true
+        fillReach = initFillReach
+        shadowBias = initShadowBias
     }
        
     module V0 =
@@ -279,6 +309,9 @@ module ViewConfigModel =
                     showPreviewIntersection = true
                     previewIntersectionWorldSize = previewIntersectionWorldSize
                     colorLegendOrder      = ColorLegendKind.all
+                    fillReachAuto = true
+                    fillReach = initFillReach
+                    shadowBias = initShadowBias
                 }
             }
     module V1 =
@@ -317,6 +350,9 @@ module ViewConfigModel =
                     showPreviewIntersection = true
                     previewIntersectionWorldSize = previewIntersectionWorldSize
                     colorLegendOrder      = ColorLegendKind.all
+                    fillReachAuto = true
+                    fillReach = initFillReach
+                    shadowBias = initShadowBias
                 }
             }
 
@@ -357,6 +393,9 @@ module ViewConfigModel =
                     showPreviewIntersection = true
                     previewIntersectionWorldSize = previewIntersectionWorldSize
                     colorLegendOrder      = ColorLegendKind.all
+                    fillReachAuto = true
+                    fillReach = initFillReach
+                    shadowBias = initShadowBias
                 }
             }
 
@@ -395,6 +434,9 @@ module ViewConfigModel =
                     showPreviewIntersection = true
                     previewIntersectionWorldSize = previewIntersectionWorldSize
                     colorLegendOrder      = ColorLegendKind.all
+                    fillReachAuto = true
+                    fillReach = initFillReach
+                    shadowBias = initShadowBias
                 }
             }
 
@@ -424,7 +466,10 @@ module ViewConfigModel =
                     |> Option.defaultValue []
                     |> List.choose ColorLegendKind.tryParse
                     |> ColorLegendKind.normalize
-        
+                let! (fillReachAuto' : Option<bool>) = Json.tryRead "fillReachAuto"
+                let! (fillReach' : Option<float>)    = Json.tryRead "fillReach"
+                let! (shadowBias' : Option<float>)   = Json.tryRead "shadowBias"
+
                 return {            
                     version                 = current
                     nearPlane               = nearPlane
@@ -445,6 +490,9 @@ module ViewConfigModel =
                     showPreviewIntersection = Option.defaultValue true showPreviewIntersection'
                     previewIntersectionWorldSize = { previewIntersectionWorldSize with value = Option.defaultValue previewIntersectionWorldSize.value previewIntersectionWorldSize' }
                     colorLegendOrder        = colorLegendOrder
+                    fillReachAuto = Option.defaultValue true fillReachAuto'
+                    fillReach = { initFillReach with value = Option.defaultValue initFillReach.value fillReach' }
+                    shadowBias = { initShadowBias with value = Option.defaultValue initShadowBias.value shadowBias' }
                 }
             }
 
@@ -481,4 +529,7 @@ type ViewConfigModel with
             do! Json.write "previewIntersectionWorldSize" x.previewIntersectionWorldSize.value
             do! Json.write "showPreviewIntersection" x.showPreviewIntersection
             do! Json.write "colorLegendOrder" (x.colorLegendOrder |> List.map ColorLegendKind.toName)
+            do! Json.write "fillReachAuto" x.fillReachAuto
+            do! Json.writeFloat "fillReach" x.fillReach.value
+            do! Json.writeFloat "shadowBias" x.shadowBias.value
         }

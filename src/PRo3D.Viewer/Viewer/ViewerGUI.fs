@@ -261,7 +261,10 @@ module Gui =
                     | None -> return None
                     | Some image ->
                         let! show = image.falseColorModel.useFalseColors
-                        if not show then
+                        // only while the image's colour map is on (Properties › False Colour):
+                        // without it the image shows grey values the legend's colours do not describe
+                        let! colourMapOn = image.falseColorPreview
+                        if not (show && colourMapOn) then
                             return None
                         else
                             let! texture = image.texture
@@ -433,24 +436,24 @@ module Gui =
         Incremental.div (AttributeMap.ofList [clazz "pro3d-legend-dock"]) content
 
     
+    /// The box selection rectangle (docs/AnnotationBoxSelection.md), drawn while a drag is in
+    /// progress. Same origin as the render control, which is where the drag coordinates are taken.
     let selectionRectangle (m : AdaptiveModel) =
-        
-        let box = 
-            m.multiSelectBox 
-            |> AVal.map(fun x -> 
-                x 
-                |> Option.map(fun x -> x.renderBox) 
-                |> Option.defaultValue Box2i.Invalid
-            )
 
-        let attr = 
+        let attr =
             amap{
                 yield style "fill:white;stroke:green;stroke-width:2;fill-opacity:0.1;stroke-opacity:0.9"
-                let! b = box
-                yield attribute "x" (sprintf "%ipx" b.Min.X)
-                yield attribute "y" (sprintf "%ipx" b.Min.Y)
-                yield attribute "width" (sprintf "%ipx" b.SizeX)
-                yield attribute "height" (sprintf "%ipx" b.SizeY)
+                let! box = m.multiSelectBox
+                match box with
+                | Some b ->
+                    let p = MultiSelectionBox.pixelBox b
+                    let f (v : float) = v.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture)
+                    yield attribute "x" (f p.Min.X)
+                    yield attribute "y" (f p.Min.Y)
+                    yield attribute "width" (f p.SizeX)
+                    yield attribute "height" (f p.SizeY)
+                | None ->
+                    yield attribute "visibility" "hidden"
             } |> AttributeMap.ofAMap
 
         let selectionRectangle = Incremental.Svg.rect attr //Incremental.Svg.rect attr AList.empty
@@ -510,9 +513,16 @@ module Gui =
                     CooTransformation.tryGetLatLonAlt b a.Location
                 ) cv m.planet
 
+            // the reference system's up, never the camera's: in a local frame the value is
+            // the coordinate along that up, and must not change when the view tilts
             let altitude =
-                AVal.map2 (fun (a : CameraView) b ->
-                    CooTransformation.tryGetAltitude a.Location a.Up b) cv m.planet
+                AVal.map3 (fun (a : CameraView) b up ->
+                    CooTransformation.tryGetHeight a.Location up b) cv m.planet m.up.value
+
+            // the HUD ignores the mouse, so no tooltip: the label itself has to say what
+            // the number is (docs/HeightReference.md)
+            let altLabel =
+                m.planet |> AVal.map (fun p -> CooTransformation.HeightReference.label p + ": ")
 
             let formatCoo (project : CooTransformation.SphericalCoo -> string) =
                 spericalc |> AVal.map (function
@@ -570,7 +580,7 @@ module Gui =
                     //    td[style style'][Incremental.text alt]
                     //]
                     tr [] [
-                        td [style style'] [text "Altitude: "]
+                        td [style style'] [Incremental.text altLabel]
                         td [style style'] [Incremental.text alt2]
                     ]
                     tr [] [
@@ -662,6 +672,8 @@ module Gui =
         let selection  = (0xe3, 0xb3, 0x41)   // amber
         let placement  = (0xb0, 0x83, 0xf0)   // violet
         let reference  = (0x4f, 0xd1, 0xc5)   // teal
+        /// the light flyout (Sun / Lighting Mode)
+        let lighting   = (0xf5, 0xd7, 0x6e)   // warm yellow
         /// interactions that are hidden from the UI and so belong to no group
         let neutral    = (0xcc, 0xcc, 0xcc)
 
@@ -681,7 +693,8 @@ module Gui =
             | Interactions.DrawAnnotation
             | Interactions.PickAnnotation
             | Interactions.CutAnnotation
-            | Interactions.EditAnnotation           -> annotation
+            | Interactions.EditAnnotation
+            | Interactions.AssignUnit               -> annotation
             | Interactions.PickSurface
             | Interactions.SelectArea               -> selection
             | Interactions.PlaceRover
@@ -968,6 +981,33 @@ module Gui =
                 text (" " + label)
             ]
 
+        /// Load SPICE kernel's file dialog and message: the main menu entry and the
+        /// button next to the Reference System dropdown.
+        let private jsLoadSpice = "top.aardvark.dialog.showOpenDialog({title:'Load SPICE kernel' , filters: [{ name: 'SPICE Kernel (*.spk, *.pck, *.ik, *.ck, *.tm)', extensions: ['spk','pck','ik','ck','tm']},], properties: ['openFile']}).then(result => {top.aardvark.processEvent('__ID__', 'onchoose', result.filePaths);});"
+        let private loadSpiceKernel (paths : list<string>) =
+            match paths with
+            | [p] -> ViewerAction.GisAppMessage (GisAppAction.SetSpiceKernel p)
+            | _ -> ViewerAction.Nop
+
+        /// Keeps every list of the main (top-left) menu inside the window: on hover, each submenu
+        /// on the path from the hovered element up to the menu root gets a max-height of the
+        /// space left below where it opens (below the root button for the root's own menu,
+        /// top-aligned with its item for nested ones) and the class `pro3d-menu-scroll`, which makes it
+        /// scroll with an always-visible scrollbar when it is longer (semui-overrides.css).
+        /// Only leaf menus are capped: scrolling a menu that holds further submenus or popups
+        /// (the root menu, Scene with its Recent popup, Layout with Reopen Panel) would clip them, since
+        /// `overflow` other than `visible` clips absolutely positioned children. Those menus are short.
+        let private fitMenusToWindow =
+            "var root = this; var it = event.target.closest('.dropdown.item'); " +
+            "while (it && root.contains(it)) { " +
+            "var m = it.querySelector(':scope > .menu'); " +
+            "if (m && !m.querySelector('.dropdown, .popup')) { " +
+            "var r = it.getBoundingClientRect(); " +
+            "var top = it === root ? r.bottom : r.top; " +
+            "m.style.maxHeight = Math.max(120, window.innerHeight - top - 8) + 'px'; " +
+            "m.classList.add('pro3d-menu-scroll'); } " +
+            "it = it.parentElement && it.parentElement.closest('.dropdown.item'); }"
+
         let menu (m : AdaptiveModel) =
             let subMenu name menuItems =
                 div [ clazz "ui dropdown item"] [
@@ -988,7 +1028,7 @@ module Gui =
                 // menu
                 div [ clazz "ui top menu"; style "z-index: 10000; padding:0px; margin:0px"] [
                     onBoot "$('#__ID__').dropdown('on', 'hover');" (
-                        div [ clazz "ui dropdown item"; style "padding:0px 5px"] [
+                        div [ clazz "ui dropdown item"; style "padding:0px 5px"; clientEvent "onmouseover" fitMenusToWindow ] [
                             i [clazz "large sidebar icon"; style "margin:0px 2px"] []
                             
                             div [ clazz "ui menu"] [
@@ -1037,6 +1077,13 @@ module Gui =
                                             text "Import SBMT Annotations"
                                         ]
 
+                                        // polygon CSVs in the body-fixed frame (docs/PolygonCsvImport.md):
+                                        // opens the import window, which has the options and the file dialog
+                                        div [ clazz "ui item";
+                                            onClick (fun _ -> PolygonImportMessage PolygonImportAction.ShowImportWindow) ] [
+                                            text "Import Polygons / Points (*.csv)..."
+                                        ]
+
                                         let jsImportTraverseDialog = "top.aardvark.dialog.showOpenDialog({title:'Import Traverse files' , filters: [{ name: 'Traverses (*.json)', extensions: ['json']},], properties: ['openFile', 'multiSelections']}).then(result => {top.aardvark.processEvent('__ID__', 'onchoose', result.filePaths);});"
 
                                         div [ clazz "ui item"; Dialogs.onChooseFiles ImportTraverse; clientEvent "onclick" jsImportTraverseDialog ] [
@@ -1070,8 +1117,7 @@ module Gui =
                                         ]
 
 
-                                        let jsLoadSpice = "top.aardvark.dialog.showOpenDialog({title:'Load SPICE kernel' , filters: [{ name: 'SPICE Kernel (*.spk, *.pck, *.ik, *.ck, *.tm)', extensions: ['spk','pck','ik','ck','tm']},], properties: ['openFile']}).then(result => {top.aardvark.processEvent('__ID__', 'onchoose', result.filePaths);});"
-                                        div [ clazz "ui item"; Dialogs.onChooseFiles (function [p] -> ViewerAction.GisAppMessage (GisAppAction.SetSpiceKernel p) | _ -> ViewerAction.Nop); clientEvent "onclick" jsLoadSpice ] [
+                                        div [ clazz "ui item"; Dialogs.onChooseFiles loadSpiceKernel; clientEvent "onclick" jsLoadSpice ] [
                                             text "Load SPICE kernel"
                                         ]
 
@@ -1270,7 +1316,10 @@ module Gui =
             | Interactions.PickExploreCenter     -> sprintf "%s to place arcball center" click
             | Interactions.PlaceCoordinateSystem -> sprintf "%s to place coordinate cross" click
             | Interactions.DrawAnnotation        -> sprintf "%s to pick point on surface" click
-            | Interactions.PickAnnotation        -> sprintf "%s on annotation to select" click
+            | Interactions.PickAnnotation        ->
+                // the drag gesture is armed exactly like the click (docs/AnnotationBoxSelection.md)
+                let drag = click.Replace("click", "drag").Replace("Click", "Drag")
+                sprintf "%s on annotation to select, %s to box-select (+SHIFT add, +ALT toggle)" click drag
             | Interactions.CutAnnotation         -> sprintf "%s to draw separating polyline" click
             | Interactions.PickSurface           -> sprintf "%s on surface to select" click
             | Interactions.PlaceRover            -> sprintf "%s to (1) place rover and (2) pick lookat" click
@@ -1281,17 +1330,36 @@ module Gui =
             | Interactions.PickPivotPoint        -> sprintf "%s to place pivot point" click
             | Interactions.PickSurfaceRefSys     -> sprintf "%s to place additional reference system for selected surface" click
             | Interactions.SelectArea            -> sprintf "%s to place a comparison area, +/- to resize, ENTER to finish, T to flip the surfaces" click
+            | Interactions.PickStacPoint         -> sprintf "%s to search the catalog for images of that point, or hold CTRL and move to search continuously" click
             //| Interactions.PickLinking           -> "CTRL+click to place point on surface"
             | _ -> ""
 
         /// As interactionText, but also reflects whether a control point is currently in hand.
         /// Click-to-grab has no drag affordance to feel out, so the hint line is most of what makes
         /// the gesture discoverable.
-        let interactionTextWithState (directToolMode : bool) (i : Interactions) (grabbed : bool) =
+        ///
+        /// `ellipse` is the stored shape when the annotation being edited is a three-point ellipse:
+        /// its four handles do different things, so the line names them by the colours they are
+        /// drawn in (EllipseEditColors) and gives the axis lengths they change. `grabbedIndex` is
+        /// the handle in hand, or -1.
+        let interactionTextWithState (directToolMode : bool) (i : Interactions) (grabbedIndex : int) (ellipse : Option<EllipticAnnotationResult>) =
             let click = clickGesture directToolMode
+            let grabbed = grabbedIndex >= 0
+            let colors = PackedRendering.EllipseEditColors.majorName, PackedRendering.EllipseEditColors.minorName
+            match i, ellipse with
+            | Interactions.EditAnnotation, Some r ->
+                let major = 2.0 * r.semiMajorAxis.Length
+                let minor = 2.0 * r.semiMinorAxis.Length
+                match grabbedIndex with
+                | 0 | 1 -> sprintf "%s to drop this end of the major axis (%.2f m) - the opposite end stays, the minor axis keeps its length; ESC to cancel" click major
+                | 2 | 3 -> sprintf "%s to set the minor axis (%.2f m) - it stays at right angles to the major axis; ESC to cancel" click minor
+                | EllipseEdit.CentreHandle -> sprintf "%s to move the ellipse here - axes kept, fitted to the terrain there on drop; ESC to cancel" click
+                | _ -> sprintf "%s a handle to move it: %s = major axis (%.2f m), %s = minor axis (%.2f m), %s = centre (moves the whole ellipse)" click (fst colors) major (snd colors) minor PackedRendering.EllipseEditColors.centreName
+            | _ ->
             match i with
             | Interactions.EditAnnotation when grabbed -> sprintf "%s to drop the point, ESC to cancel" click
-            | Interactions.EditAnnotation -> sprintf "%s a vertex of the selected annotation to move it" click
+            | Interactions.EditAnnotation -> sprintf "%s a vertex of the selected annotation to move it, its line to add one, a grey sample dot to make it a vertex" click
+            | Interactions.AssignUnit -> sprintf "%s or drag across units of the active map to give them the active unit, Alt+%s to pick a unit" click click
             | _ -> interactionText directToolMode i
 
         let interactionTooltip (i : Interactions) : string =
@@ -1302,12 +1370,14 @@ module Gui =
             | Interactions.DrawAnnotation        -> "Choose an annotation mode to draw an annotation on a surface."
             | Interactions.PlaceRover            -> "Select a rover model in the rover menu."
             | Interactions.PickAnnotation        -> "Select an annotation in the main view. The selected annotation will be highlighted green."
-            | Interactions.EditAnnotation        -> "Move the vertices of the selected annotation. Its control points appear as handles; click one to pick it up, move the cursor over the surface and click again to put it down. Clicking an annotation selects it."
+            | Interactions.EditAnnotation        -> "Move the vertices of the selected annotation. Its control points appear as handles; click one to pick it up, move the cursor over the surface and click again to put it down. Click its line to add a point there; near the cursor its terrain samples show as grey dots, and clicking one makes it a vertex where it is. Clicking another annotation selects it."
+            | Interactions.AssignUnit            -> "Geological maps: click a unit of the active map to give it the active legend unit (Geological Maps panel), or drag across several. Alt+click makes the unit under the cursor the active one."
             | Interactions.PickSurface           -> "Select a surface in the main view. The selected surface will be highlighted green."
             | Interactions.SelectArea            -> "Place areas for the Comparison panel (Surface Comparison dashboard). Pick both surfaces there, then press Update Measurements to colour each area by the distance between them."
             | Interactions.PlaceScaleBar         -> ""
             | Interactions.PlaceSceneObject      -> ""
             | Interactions.PickPivotPoint        -> ""
+            | Interactions.PickStacPoint         -> "Find the catalog images that show a point: click the surface, or hold Ctrl and move over it. The results, time range and sun incidence filter are in the GIS tab under Projected Images -> Image Search (STAC)."
             | _ -> ""
 
         /// Display name of the selected tool, shown as the secondary-toolbar chip. Covers
@@ -1319,6 +1389,7 @@ module Gui =
             | Interactions.PickAnnotation        -> "Select Annotation"
             | Interactions.CutAnnotation         -> "Cut Annotation"
             | Interactions.EditAnnotation        -> "Edit Annotation"
+            | Interactions.AssignUnit            -> "Assign Unit"
             | Interactions.PickSurface           -> "Select Surface"
             | Interactions.SelectArea            -> "Comparison Area"
             | Interactions.PlaceRover            -> "Place Rover"
@@ -1329,12 +1400,66 @@ module Gui =
             | Interactions.PlaceCoordinateSystem -> "Place Coordinate System"
             | Interactions.PickSurfaceRefSys     -> "Place Surface Reference System"
             | Interactions.PickExploreCenter     -> "Pick Explore Center"
+            | Interactions.PickStacPoint         -> "Image Search"
             | _                                  -> "Tool Settings"
 
         let directToolModeTooltip =
             "Direct Tool Mode: the active tool runs on the left mouse button, no Ctrl needed. \
              Middle button pans, right button orbits, wheel zooms. Hold Ctrl to orbit with the \
              left button as well."
+
+        /// Load SPICE kernel (as in the main menu) with the loaded kernel next to it, styled
+        /// like the Projected Images panel's "Import Directory" box: a subtle box the button
+        /// sits on, so the label reads as the button's extension. The label shows the
+        /// kernel's file name (the tooltip the whole path) and its state: a green check, or a
+        /// red mark when it failed to load.
+        let private spiceKernelButton (model : AdaptiveModel) =
+            let kernelState =
+                adaptive {
+                    let! kernel = model.scene.gisApp.spiceKernel
+                    let! ok = model.scene.gisApp.spiceKernelLoadSuccess
+                    return kernel |> Option.map (fun k -> k.FullPath, ok)
+                }
+            let labelAttributes =
+                amap {
+                    yield style "flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap"
+                    let! state = kernelState
+                    match state with
+                    | Some (path, true) -> yield attribute "title" (sprintf "SPICE kernel loaded: %s" path)
+                    | Some (path, false) -> yield attribute "title" (sprintf "SPICE kernel could not be loaded: %s (see the log). The kernels loaded before stay in use; at startup that is the built-in default pck00010.tpc" path)
+                    // without --defaultSpiceKernel or a kernel loaded here, CooTransformation.initCooTrafo
+                    // loads its bundled planetary-constants kernel (pck00010.tpc) at startup
+                    | None -> yield attribute "title" "Built-in default kernel pck00010.tpc (planet radii and orientations). It has no spacecraft or mission data: load a mission kernel for image projection and the GIS View"
+                } |> AttributeMap.ofAMap
+            let label =
+                alist {
+                    let! state = kernelState
+                    match state with
+                    | Some (path, ok) ->
+                        yield text (System.IO.Path.GetFileName path)
+                        if not ok then yield span [style "margin-left: 4px; color: #db2828"] [text "(failed)"]
+                    | None ->
+                        yield span [style "font-style: italic; opacity: 0.7"] [text "default (pck00010.tpc)"]
+                }
+            let icon =
+                alist {
+                    let! state = kernelState
+                    match state with
+                    | Some (_, true) -> yield i [clazz "green check icon"; style "margin: 0"] []
+                    | Some (_, false) -> yield i [clazz "red exclamation triangle icon"; style "margin: 0"] []
+                    | None -> ()
+                }
+            div [style "display: flex; align-items: center; gap: 6px; max-width: 280px; padding-right: 6px; border: 1px solid rgba(255,255,255,0.15); border-radius: .28571429rem; background: rgba(255,255,255,0.03)"] [
+                button [clazz "ui mini button"
+                        style "flex-shrink: 0; margin: -1px 0 -1px -1px"
+                        attribute "title" "Load a SPICE kernel (meta-kernel .tm or a single kernel file)"
+                        Dialogs.onChooseFiles loadSpiceKernel
+                        clientEvent "onclick" jsLoadSpice] [
+                    text "Load SPICE kernel"
+                ]
+                Incremental.div labelAttributes label
+                Incremental.span (AttributeMap.ofList [style "flex-shrink: 0"]) icon
+            ]
 
         let topMenuItems (model : AdaptiveModel) = [
             div [style "font-weight: bold;margin-left: 1px; margin-right:1px"]
@@ -1345,19 +1470,13 @@ module Gui =
             // the ctrl-click hint for the selected tool sits at the far end of the
             // secondary toolbar row - see `secondaryToolbarRow` below.
 
+            // the SPICE kernel sits with the reference system: the planet decides the
+            // body, the kernel whether its positions and times can be resolved
             Html.Layout.horizontal [
                 Html.Layout.boxH [ div [style "font-weight:bold"] [text "Reference System:"] ]
                 Html.Layout.boxH [ Html.SemUi.dropDown model.scene.referenceSystem.planet ReferenceSystemAction.SetPlanet ] |> UI.map ReferenceSystemMessage
+                Html.Layout.boxH [ spiceKernelButton model ]
             ]
-
-            // Hands the left mouse button to the active tool and moves navigation onto the
-            // middle and right buttons (picking = ctrlFlag <> directToolMode). It is a global
-            // interaction-mode switch like the two items above, so it lives on the main row
-            // rather than in the Annotations dock page. See docs/DirectToolMode.md.
-            Html.Layout.horizontal [
-                Html.Layout.boxH [ div [style "font-weight:bold"] [text "Direct Tool Mode:"] ]
-                Html.Layout.boxH [ GuiEx.iconCheckBox model.directToolMode ViewerAction.ToggleDirectToolMode ]
-            ] |> UI.wrapToolTip DataPosition.Bottom directToolModeTooltip
         ]
 
         // The secondary toolbar is always rendered (even when the active
@@ -1410,21 +1529,55 @@ module Gui =
             // Ctrl-click hint for the selected tool, flowing straight on after that tool's
             // settings. It is prose about the tool the strip has selected, so it belongs
             // with the tool's settings rather than on the main row.
+            // the stored shape of the annotation being edited, when it is an editable ellipse
+            let editedEllipse =
+                adaptive {
+                    let! interaction = m.interaction
+                    if interaction <> Interactions.EditAnnotation then return None else
+                    match! m.drawing.annotations.singleSelectLeaf with
+                    | None -> return None
+                    | Some id ->
+                        match! AMap.tryFind id m.drawing.annotations.flat with
+                        | Some (AdaptiveAnnotations ann) ->
+                            let! geometry   = ann.geometry
+                            let! projection = ann.projection
+                            let! elliptic   = ann.ellipticResults
+                            return if EllipseEdit.isEditable geometry projection elliptic then elliptic else None
+                        | _ -> return None
+                }
+
             let hint =
                 div [clazz "item topmenu"; style "font-style:italic"] [
                     Incremental.text (
-                        AVal.map3 interactionTextWithState
-                            m.directToolMode
-                            m.interaction
-                            (m.drawing.vertexGrab |> AVal.map Option.isSome))
+                        adaptive {
+                            let! direct      = m.directToolMode
+                            let! interaction = m.interaction
+                            let! grab        = m.drawing.vertexGrab
+                            let! ellipse     = editedEllipse
+                            let grabbedIndex = match grab with Some g -> g.pointIndex | None -> -1
+                            return interactionTextWithState direct interaction grabbedIndex ellipse
+                        })
                 ]
 
             // The row itself is untinted. To wash it in a toned down version of the active
             // tool's colour instead, make these attributes incremental and add
             //   background: ToolColors.rgba "0.16" (ToolColors.ofInteraction interaction)
             // (`ToolColors.rgba` is kept around for exactly that).
+            // Hands the left mouse button to the active tool and moves navigation onto the
+            // middle and right buttons (picking = ctrlFlag <> directToolMode). It changes
+            // how every tool is used, so it sits right of the tool chip, with the tool
+            // settings. See docs/DirectToolMode.md.
+            let directToolMode =
+                div [clazz "item topmenu"] [
+                    Html.Layout.horizontal [
+                        Html.Layout.boxH [ div [style "font-weight:bold"] [text "Direct Tool Mode:"] ]
+                        Html.Layout.boxH [ GuiEx.iconCheckBox m.directToolMode ViewerAction.ToggleDirectToolMode ]
+                    ] |> UI.wrapToolTip DataPosition.Bottom directToolModeTooltip
+                ]
+
             div [clazz "ui menu pro3d-secondary-toolbar"; style "padding:0; margin:0"] [
                 label
+                directToolMode
                 Incremental.div itemAttribs (AList.ofAValSingle (dynamicTopMenu m))
                 hint
             ]
@@ -1457,7 +1610,8 @@ module Gui =
 
         /// One strip button. `isEnabled` is only ever false for MapView without a reference
         /// body; a disabled button dispatches nothing so the model cannot enter that state.
-        let private button
+        let private buttonAt
+            (tooltipPosition : DataPosition)
             (color     : string)
             (icon      : string)
             (isActive  : aval<bool>)
@@ -1482,11 +1636,46 @@ module Gui =
                 } |> AttributeMap.ofAMap
 
             Incremental.div attribs (AList.ofList [ i [clazz (icon + " icon")] [] ])
-            |> UI.wrapToolTip DataPosition.Left tooltip
+            |> UI.wrapToolTip tooltipPosition tooltip
+
+        let private button color icon isActive isEnabled tooltip action =
+            buttonAt DataPosition.Left color icon isActive isEnabled tooltip action
+
+        /// A strip button that shows the current choice (icon, tooltip; `filled` draws it
+        /// as the active chip), with a small triangle saying it opens: a click lays the
+        /// choices out to its left, in a row; picking one, or a click anywhere else,
+        /// closes them. Open/closed is page state only (a class), nothing of the model.
+        let private flyout (color : string) (current : aval<string * string * bool>) (choices : list<DomNode<'msg>>) =
+            let mainAttribs =
+                amap {
+                    let! (_, tooltip, filled) = current
+                    yield clazz (if filled then "pro3d-tool pro3d-flyout-main active" else "pro3d-tool pro3d-flyout-main")
+                    yield style (sprintf "--tool-color:%s" color)
+                    yield attribute "title" tooltip
+                } |> AttributeMap.ofAMap
+            let main =
+                Incremental.div mainAttribs (
+                    alist {
+                        let! (icon, _, _) = current
+                        yield i [clazz (icon + " icon")] []
+                        yield i [clazz "caret left icon pro3d-flyout-caret"] []
+                    })
+            let boot =
+                "var el = document.getElementById('__ID__');" +
+                "el.addEventListener('click', function (e) {" +
+                "  if (e.target.closest('.pro3d-flyout-main')) { el.classList.toggle('open'); }" +
+                "  else if (e.target.closest('.pro3d-flyout-choice')) { el.classList.remove('open'); }" +
+                "});" +
+                "document.addEventListener('mousedown', function (e) { if (!el.contains(e.target)) { el.classList.remove('open'); } }, true);"
+            onBoot boot (
+                div [clazz "pro3d-flyout"] [
+                    main
+                    div [clazz "pro3d-flyout-choices"] (choices |> List.map (fun c -> div [clazz "pro3d-flyout-choice"] [c]))
+                ])
 
         let private navButton (icon : string) (tooltip : string) (mode : NavigationMode)
                               (current : aval<NavigationMode>) (isEnabled : aval<bool>) =
-            button (ToolColors.hex ToolColors.navigation) icon
+            buttonAt DataPosition.Top (ToolColors.hex ToolColors.navigation) icon
                    (current |> AVal.map (fun x -> x = mode))
                    isEnabled
                    tooltip
@@ -1509,9 +1698,29 @@ module Gui =
 
         let private divider = div [clazz "pro3d-tool-divider"] []
 
+        /// The camera modes' icon and tooltip, for the flyout and its choices.
+        let private cameraIcon (mode : NavigationMode) =
+            match mode with
+            | NavigationMode.FreeFly -> "rocket", "Camera: Free fly - move the camera freely"
+            // trailing ◎ echoes the bullseye "Pick ArcBall orbit centre" tool
+            | NavigationMode.ArcBall -> "dot circle outline", "Camera: ArcBall - orbit the camera around a pivot point  ◎"
+            | NavigationMode.MapView -> "map", "Camera: Map view - top down, up is north, speed scales with altitude (needs a planet)"
+            | _ -> "video", "Camera"
+
+        /// The lighting modes' icon and tooltip: the Sun / Lighting Mode of GIS View ->
+        /// Settings, the same model value.
+        let private lightingIcon (mode : PRo3D.ImageMapping.LightingMode) =
+            match mode with
+            | PRo3D.ImageMapping.LightingMode.Off -> "lightbulb outline", "Light: Off - no lighting at all"
+            | PRo3D.ImageMapping.LightingMode.Headlight -> "lightbulb", "Light: Headlight - a light at the camera shows the surfaces' shape"
+            | PRo3D.ImageMapping.LightingMode.SunDirect -> "sun", "Light: Sun - shaded by the real sun direction"
+            | PRo3D.ImageMapping.LightingMode.SunShadow -> "cloud sun", "Light: Sun with shadows - sun shading plus cast shadows"
+            | _ -> "lightbulb outline", "Light"
+
         let view (m : AdaptiveModel) : DomNode<ViewerAction> =
             let navMode     = m.navigation.navigationMode
             let interaction = m.interaction
+            let lightingMode = m.scene.gisApp.projectedImageList.lightingMode
 
             // MapView orients to the planet centre with up = north, so it needs a reference
             // body. Same rule the old dropdown applied via `dropDownDisabled`.
@@ -1527,19 +1736,39 @@ module Gui =
             // panels share the button width and padding, so the icon columns line up.
             onBoot "$('#__ID__').on('mousedown mouseup click dblclick contextmenu wheel', function(e) { e.stopPropagation(); });" (
                 div [clazz "pro3d-toolstrip"] [
-                  // --- navigation panel --------------------------------------------------
-                  div [clazz "pro3d-toolstrip-group"] [
-                    navButton "rocket" "Free fly - move the camera freely"
-                              NavigationMode.FreeFly navMode (AVal.constant true)
-                    // trailing ◎ echoes the bullseye "Pick ArcBall orbit centre" tool
-                    navButton "dot circle outline" "ArcBall - orbit the camera around a pivot point  ◎"
-                              NavigationMode.ArcBall navMode (AVal.constant true)
-                    navButton "map" "Map view - top down, up is north, speed scales with altitude (needs a planet)"
-                              NavigationMode.MapView navMode mapViewEnabled
+                  // --- light and camera: one button each, showing the current mode; a click
+                  // opens the choices to the left. Outside the scrolling tool panel, so the
+                  // choices are not cut off by it.
+                  div [clazz "pro3d-toolstrip-group pro3d-toolstrip-nav"] [
+                    let lightColor = ToolColors.hex ToolColors.lighting
+                    let lightButton (mode : PRo3D.ImageMapping.LightingMode) =
+                        let icon, tooltip = lightingIcon mode
+                        buttonAt DataPosition.Top lightColor icon
+                                 (lightingMode |> AVal.map (fun x -> x = mode)) (AVal.constant true) tooltip
+                                 (ViewerAction.GisAppMessage (GisAppAction.ProjectedImageListMessage (PRo3D.ImageMapping.ProjectedImageListMessage.SetLightingMode mode)))
+                    flyout lightColor
+                        (lightingMode |> AVal.map (fun mode ->
+                            let icon, tooltip = lightingIcon mode
+                            icon, tooltip + " (click to change)", mode <> PRo3D.ImageMapping.LightingMode.Off))
+                        [ lightButton PRo3D.ImageMapping.LightingMode.Off
+                          lightButton PRo3D.ImageMapping.LightingMode.Headlight
+                          lightButton PRo3D.ImageMapping.LightingMode.SunDirect
+                          lightButton PRo3D.ImageMapping.LightingMode.SunShadow ]
+
+                    flyout (ToolColors.hex ToolColors.navigation)
+                        (navMode |> AVal.map (fun mode ->
+                            let icon, tooltip = cameraIcon mode
+                            icon, tooltip + " (click to change)", true))
+                        [ navButton (fst (cameraIcon NavigationMode.FreeFly)) (snd (cameraIcon NavigationMode.FreeFly))
+                                    NavigationMode.FreeFly navMode (AVal.constant true)
+                          navButton (fst (cameraIcon NavigationMode.ArcBall)) (snd (cameraIcon NavigationMode.ArcBall))
+                                    NavigationMode.ArcBall navMode (AVal.constant true)
+                          navButton (fst (cameraIcon NavigationMode.MapView)) (snd (cameraIcon NavigationMode.MapView))
+                                    NavigationMode.MapView navMode mapViewEnabled ]
                   ]
 
-                  // --- tool panel ------------------------------------------------------
-                  div [clazz "pro3d-toolstrip-group"] [
+                  // --- tool panel (scrolls when the view is short) -----------------------
+                  div [clazz "pro3d-toolstrip-group pro3d-toolstrip-tools"] [
                     // --- annotations ------------------------------------------------------
                     tool "pencil"        "Draw annotation" Interactions.DrawAnnotation
                     tool "mouse pointer" "Select annotation" Interactions.PickAnnotation
@@ -1548,6 +1777,7 @@ module Gui =
                                  "Union selected annotations (2 or more)"
                                  (ViewerAction.DrawingMessage (DrawingAction.UnionSelectedAnnotations None))
                     tool "move"          "Edit annotation - move the control points of the selected annotation" Interactions.EditAnnotation
+                    tool "paint brush"   "Assign unit - click or drag across units of the active geological map" Interactions.AssignUnit
 
                     divider
 
@@ -1569,7 +1799,12 @@ module Gui =
                     // --- reference systems & camera ---------------------------------------
                     tool "pro3d-coordinate-cross" "Place coordinate cross" Interactions.PlaceCoordinateSystem
                     tool "pro3d-surface-ref-sys" "Place an additional reference system on a surface" Interactions.PickSurfaceRefSys
-                    tool "bullseye"   "Pick the ArcBall orbit centre. Press 'C' to set the pivot point to the body center" Interactions.PickExploreCenter
+                    tool "bullseye"   "Pick the ArcBall orbit centre. Press 'C' (no annotation selected) to set the pivot point to the body center" Interactions.PickExploreCenter
+
+                    divider
+
+                    // --- data ------------------------------------------------------------------
+                    tool "search" "Image search - click the surface, or hold Ctrl and move over it, to find catalog images of that point (GIS tab: Image Search)" Interactions.PickStacPoint
                   ]
                 ]
             )
@@ -1909,7 +2144,7 @@ module Gui =
         let viewAnnotationResults (model : AdaptiveModel) =
             let view = (fun leaf ->
                 match leaf with
-                  | AdaptiveAnnotations ann -> AnnotationProperties.viewResults ann model.scene.referenceSystem.up.value
+                  | AdaptiveAnnotations ann -> AnnotationProperties.viewResults ann model.scene.referenceSystem.up.value model.scene.referenceSystem.planet
                   | _ -> div [style "font-style:italic"] [ text "no annotation selected" ])
             
             model.drawing.annotations |> GroupsApp.viewSelected view AnnotationMessage
@@ -2019,6 +2254,9 @@ module Gui =
                 GuiEx.accordion "Curtain Settings" "Expand" false [
                     CrossSectionApp.viewCurtainSettings m.scene.crossSectionModel |> UI.map CrossSectionMessage
                 ]
+                GuiEx.accordion "Confidence & Comments" "comment outline" false [
+                    AnnotationMetadataApp.viewSettings m.annotationMetadata |> UI.map AnnotationMetadataMessage
+                ]
                 GuiEx.accordion "Dip&Strike ColorLegend" "paint brush" false [
                     Incremental.div AttributeMap.empty (AList.ofAValSingle(viewDnSColorLegendUI m))
                 ] 
@@ -2092,10 +2330,16 @@ module Gui =
                                     // raw convention, matching the Coordinate System panel
                                     yield Html.row "Latitude:"  [text (sprintf "%s deg" (sc.latitude.ToString("0.00000")))]
                                     yield Html.row "Longitude:" [text (sprintf "%s deg" (sc.longitude.ToString("0.00000")))]
-                                    yield Html.row "Altitude:"  [text (sprintf "%s m"   (sc.altitude.ToString("0.00")))]
+                                    // plain title, not UI.wrapToolTip: this table re-renders on
+                                    // every mouse move and a Semantic popup would boot each time
+                                    yield Html.row (CooTransformation.HeightReference.label planet + ":") [
+                                        span [ if UI.enabletoolTips then yield attribute "title" (CooTransformation.HeightReference.description planet) ]
+                                             [ text (sprintf "%s m" (sc.altitude.ToString("0.00"))) ] ]
                                 | None -> ()
                                 for a : SampledAttribute in hit.attributes do
-                                    yield Html.row (a.name + ":") [text (formatValues a.values)]
+                                    yield Html.row (a.name + ":") [
+                                        span [ if UI.enabletoolTips then yield attribute "title" (CooTransformation.HeightReference.layerDescription a.name) ]
+                                             [ text (formatValues a.values) ] ]
                             ]
                             if hit.attributes.IsEmpty then
                                 // either the surface ships no *.aara layers at all, or the hit
@@ -2318,11 +2562,27 @@ module Gui =
               ]      
           ] |> UI.map SequencedBookmarkMessage
     
+    /// The page-body key handler's message on the annotation pages: Delete deletes the
+    /// selected annotations (one undo step), everything else is a Ctrl shortcut.
+    let annotationShortcut (k : Aardvark.Application.Keys) (shift : bool) : ViewerAction =
+        match k with
+        | Aardvark.Application.Keys.Delete -> ViewerAction.DrawingMessage DrawingAction.DeleteSelectedAnnotations
+        | _ -> CtrlShortcut (k, shift)
+
     //TODO refactor: two codes for resize attachments
     module Pages =
         let mutable renderViewportSizeId = System.Guid.NewGuid().ToString()
         let pageRouting viewerDependencies bodyAttributes (m : AdaptiveModel) viewInstrumentView viewRenderView (runtime : IRuntime) (request : IHttpRequest) =
-            
+            // Every dock panel is its own document: each page body carries the Ctrl+Z/Y/S
+            // handler so the shortcuts work in whichever panel has focus; the annotation pages
+            // also take Delete (docs/KeyboardShortcuts.md).
+            let ctrlShortcut : Attribute<ViewerAnimationAction> =
+                Events.onCtrlShortcut (fun k shift -> CtrlShortcut (k, shift)) |> ViewerUtils.mapAttribute ViewerMessage
+            let annotationShortcuts : Attribute<ViewerAnimationAction> =
+                Events.onCtrlShortcutOrDelete annotationShortcut |> ViewerUtils.mapAttribute ViewerMessage
+            let annotationBodyAttributes = annotationShortcuts :: bodyAttributes
+            let bodyAttributes = ctrlShortcut :: bodyAttributes
+
             match request.QueryParam "page" with
             | Some "instrumentview" ->
                 let id = System.Guid.NewGuid().ToString()
@@ -2346,7 +2606,7 @@ module Gui =
                       |> AttributeMap.mapAttributes (AttributeValue.map ViewerMessage)
 
                 require (viewerDependencies) (
-                    body [ style "background: #1B1C1E; width:100%; height:100%; overflow-y:auto; overflow-x:auto;"] [
+                    body [ ctrlShortcut; style "background: #1B1C1E; width:100%; height:100%; overflow-y:auto; overflow-x:auto;"] [
                       Incremental.div instrumentViewAttributes (
                         alist {
                             yield viewInstrumentView runtime id m 
@@ -2358,8 +2618,15 @@ module Gui =
             | Some "mapprojection" ->
                 // map projection panel (#772); gates itself to small bodies
                 require (viewerDependencies) (
-                    body [ style "background: #1B1C1E; width:100%; height:100%; overflow:hidden" ] [
+                    body [ ctrlShortcut; style "background: #1B1C1E; width:100%; height:100%; overflow:hidden" ] [
                         MapProjectionHost.view m |> UI.map ViewerMessage
+                    ]
+                )
+            | Some "imageinspector" ->
+                // selected projected image in 2D, hover-linked to 3D (docs/dev/shadowEstimation.md)
+                require (viewerDependencies) (
+                    body [ ctrlShortcut; style "background: #1B1C1E; width:100%; height:100%; overflow:hidden" ] [
+                        ImageInspector.view m |> UI.map ViewerMessage
                     ]
                 )
             | Some "render" -> 
@@ -2374,8 +2641,9 @@ module Gui =
                         onEvent "onfocus" ["{ X: $(document).width(), Y: $(document).height()  }"] (List.head >> Pickler.json.UnPickleOfString >> cb)
 
                     let renderViewAttributes : list<Attribute<ViewerAnimationAction>> = 
-                        [ 
+                        [
                         style "background: #1B1C1E; height:100%; width:100%"
+                        Events.onCtrlShortcutOrDelete annotationShortcut
                         Events.onClick (fun _ -> SwitchViewerMode ViewerMode.Standard)
                         onResize (fun s -> OnResize(s, renderViewportSizeId))
                         onFocus (fun s -> OnResize(s, renderViewportSizeId))
@@ -2395,6 +2663,22 @@ module Gui =
                                 yield textOverlaysUserFeedback m.scene
                                 yield colorLegendDock m |> UI.map ViewerMessage
                                 yield selectionRectangle m
+                                // comment dialog floating next to the selected annotation (#887)
+                                let commentEditor = m.annotationMetadata |> AVal.map (fun s -> s.comment)
+                                let commentPosition =
+                                    adaptive {
+                                        match! commentEditor with
+                                        | None -> return None
+                                        | Some ed ->
+                                            let! view = m.navigation.camera.view
+                                            let! frustum = m.frustum
+                                            return AnnotationMetadataApp.screenPosition view frustum ed.anchor
+                                    }
+                                yield AnnotationMetadataApp.commentDialog commentEditor commentPosition (AnnotationMetadataMessage >> ViewerMessage)
+                                // the bubble confirming a rating beside each rated annotation (#887)
+                                yield AnnotationMetadataApp.ratingBalloons
+                                        (m.annotationMetadata |> AVal.map (fun s -> s.balloon))
+                                        m.navigation.camera.view m.frustum
                                 // navigation + interaction selector, overlaid on the right edge
                                 yield ToolStrip.view m |> UI.map ViewerMessage
                                 // axis gizmo, bottom-left corner: click an axis to look along it
@@ -2451,7 +2735,7 @@ module Gui =
                         [SurfaceApp.surfaceUI m.scene.scenePath Config.colorPaletteStore m.scene.referenceSystem m.scene.surfacesModel |> UI.map SurfaceActions |> UI.map ViewerMessage]
                 )
             | Some "annotations" -> 
-                require (viewerDependencies) (body bodyAttributes [Annotations.annotationUI m
+                require (viewerDependencies) (body annotationBodyAttributes [Annotations.annotationUI m
                                                                         |> UI.map ViewerMessage])
             | Some "validation" -> 
                 require (viewerDependencies) (body bodyAttributes [HeightValidatorApp.viewUI m.heighValidation 
@@ -2469,6 +2753,12 @@ module Gui =
                 require (viewerDependencies) (body bodyAttributes [ScaleBars.scaleBarsUI m |> UI.map ViewerMessage])
             | Some "traverse" -> 
                 require (viewerDependencies) (body bodyAttributes [Traverse.traverseUI m |> UI.map ViewerMessage])
+            | Some "geomaps" ->
+                require (viewerDependencies) (
+                    body bodyAttributes [
+                        GeologicalMapApp.UI.view m.drawing.annotations m.drawing.geologicalMaps
+                        |> UI.map (DrawingAction.GeologicalMapMessage >> ViewerAction.DrawingMessage >> ViewerMessage)
+                    ])
             | Some "geologicSurf" -> 
                 require (viewerDependencies) (body bodyAttributes [GeologicSurfaces.geologicSurfacesUI m |> UI.map ViewerMessage])
             | Some "sequencedBookmarks" -> 
@@ -2500,6 +2790,11 @@ module Gui =
                             Incremental.div AttributeMap.empty (AList.ofAValSingle (Annotations.viewBulkAnnotationProperties m))
                         ]
 
+                        GuiEx.accordion "Supporting Profiles" "chart line" false [
+                            PRo3D.Core.Drawing.UI.viewSupportingProfiles m.drawing
+                            |> UI.map ViewerAction.DrawingMessage
+                        ]
+
                         GuiEx.accordion "Measurements" "Content" true [
                             Incremental.div AttributeMap.empty (AList.ofAValSingle results)                                        
                         ]
@@ -2514,7 +2809,7 @@ module Gui =
                             Incremental.div AttributeMap.empty (AList.ofAValSingle(Annotations.viewColorByCategory m))]
                     ]
 
-                require (viewerDependencies) (body bodyAttributes (blurg() |> List.map (UI.map ViewerMessage)))
+                require (viewerDependencies) (body annotationBodyAttributes (blurg() |> List.map (UI.map ViewerMessage)))
             | Some "config" ->
                 require (viewerDependencies) (body bodyAttributes [Config.configUI m |> UI.map ViewerMessage])
             | Some "viewplanner" -> 
@@ -2559,6 +2854,13 @@ module Gui =
             //        ] )
             | Some "provenance" ->
                 require (viewerDependencies) (body bodyAttributes [ProvenanceApp.view m |> UI.map ProvenanceMessage])
+            | Some "projectedimages" ->
+                require (viewerDependencies) (
+                    body bodyAttributes
+                         [GisApp.viewProjectedImages m.scene.gisApp m.scene.surfacesModel
+                            |> UI.map GisAppMessage
+                            |> UI.map ViewerMessage]
+                )
             | Some "gis" ->
                 require (viewerDependencies) (
                     body bodyAttributes 
@@ -2572,7 +2874,7 @@ module Gui =
             | None ->
                 require (viewerDependencies) (
                     onBoot (sprintf "document.title = '%s'" Config.title) (
-                        body [] [
+                        body [ ctrlShortcut ] [
                             TopMenu.getTopMenu m
                             |> UI.map ViewerMessage
                             div [clazz "dockingMainDings"] [
@@ -2584,6 +2886,19 @@ module Gui =
                             // Overlay window; absent from the DOM while closed,
                             // so there is no JS modal state to keep in sync.
                             AnnotationExport.exportWindow m
+                            |> UI.map ViewerMessage
+                            PolygonImportApp.view m.polygonImport |> UI.map PolygonImportMessage
+                            |> UI.map ViewerMessage
+                            // the image catalog's sign-in: over the whole window, since the
+                            // GIS tab may be hidden when the Image Search tool connects
+                            PRo3D.ImageMapping.ProjectedImageListApp.signInDialog m.scene.gisApp.projectedImageList
+                            |> UI.map Gis.GisAppAction.ProjectedImageListMessage
+                            |> UI.map GisAppMessage
+                            |> UI.map ViewerMessage
+                            // the STAC trash icon's confirmation
+                            PRo3D.ImageMapping.ProjectedImageListApp.clearCacheDialog m.scene.gisApp.projectedImageList
+                            |> UI.map Gis.GisAppAction.ProjectedImageListMessage
+                            |> UI.map GisAppMessage
                             |> UI.map ViewerMessage
                             LayoutApp.UI.dialogs m.layout
                             |> UI.map (LayoutMessage >> ViewerMessage)

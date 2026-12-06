@@ -16,6 +16,55 @@ open Aardvark.UI.Primitives
 open Aardvark.Base
 
 
+/// One saved instrument (GisApp "instrumentFovs"): only the instruments a scene changed
+/// from the kernel default (field of view, or flipped rows) are written, so a scene that
+/// never touched them looks as before and picks up corrected kernel values in later
+/// releases. `flipRows` is always written; absent (older scenes) = the instrument's
+/// default (InstrumentProjection.defaultFlipRows), and older releases ignore it.
+type InstrumentFovJson =
+    {
+        instrument : string
+        horizontal : float
+        vertical   : float
+        flipRows   : bool
+    }
+    static member ToJson (x : InstrumentFovJson) =
+        json {
+            do! Json.write      "instrument" x.instrument
+            do! Json.writeFloat "horizontal" x.horizontal
+            do! Json.writeFloat "vertical"   x.vertical
+            do! Json.write      "flipRows"   x.flipRows
+        }
+    static member FromJson (_ : InstrumentFovJson) =
+        json {
+            let! instrument = Json.read      "instrument"
+            let! horizontal = Json.readFloat "horizontal"
+            let! vertical   = Json.readFloat "vertical"
+            let! (flipRows : Option<bool>) = Json.tryRead "flipRows"
+            return { instrument = instrument; horizontal = horizontal; vertical = vertical
+                     flipRows = flipRows |> Option.defaultValue (PRo3D.SPICE.InstrumentProjection.defaultFlipRows instrument) }
+        }
+
+module InstrumentFovJson =
+    let private valid (v : float) = Double.IsFinite v && v > 0.0 && v < 180.0
+
+    let ofModel (f : InstrumentFov) : InstrumentFovJson =
+        { instrument = f.instrument; horizontal = f.horizontal.value; vertical = f.vertical.value; flipRows = f.flipRows }
+
+    /// An unusable angle falls back to the kernel default (an instrument without one is
+    /// dropped); the row flip is kept either way.
+    let toOverride (x : InstrumentFovJson) : Option<string * PRo3D.SPICE.InstrumentProjection.InstrumentSetup> =
+        if String.IsNullOrWhiteSpace x.instrument then None
+        else
+            let fov =
+                if valid x.horizontal && valid x.vertical then
+                    let f : PRo3D.SPICE.InstrumentProjection.Fov = { horizontal = x.horizontal; vertical = x.vertical }
+                    Some f
+                else InstrumentFov.kernelDefault x.instrument
+            fov |> Option.map (fun fov ->
+                let s : PRo3D.SPICE.InstrumentProjection.InstrumentSetup = { fov = fov; flipRows = x.flipRows }
+                x.instrument, s)
+
 type GisSurface = {
     surfaceId       : SurfaceId
     entity          : option<EntitySpiceName>
@@ -170,12 +219,23 @@ module GisAppJson =
             let! showMarkers = Json.tryRead "showMarkers"
 
             // Additive field (tryRead + default), so scenes from before it existed load
-            // unchanged. Only the mode is persisted, not the whole image list -- the list
-            // staying session-local is existing behaviour.
+            // unchanged. Of the image list only the mode, the winding switch and the
+            // import folder are persisted (projectedImagesDirectory, below).
             let! (lightingMode : Option<int>) = Json.tryRead "lightingMode"
             let lightingMode =
-                lightingMode |> Option.map enum<LightingMode> |> Option.defaultValue LightingMode.Off
+                // a scene without the field predates it: it had the camera light (Headlight)
+                lightingMode |> Option.map enum<LightingMode> |> Option.defaultValue LightingMode.Headlight
             let! (windingCorrection : Option<bool>) = Json.tryRead "windingCorrection"
+            // additive: what is projected (whole stack, selected, top of stack); absent = FullStack
+            let! (projectionStackMode : Option<int>) = Json.tryRead "projectionStackMode"
+            // additive: only the folder is stored; the images themselves are
+            // re-imported from it when the scene is applied (SceneLoader.updateGisApp)
+            let! (imageDirectory : Option<string>) = Json.tryRead "projectedImagesDirectory"
+            // additive: stack file names bottom -> top, mapped back to the re-imported images
+            let! (stackFiles : Option<list<string>>) = Json.tryRead "projectedImagesStack"
+            // additive: the instruments whose field of view the scene changed
+            let! (fovs : Option<list<InstrumentFovJson>>) = Json.tryRead "instrumentFovs"
+            let fovs = fovs |> Option.defaultValue [] |> List.choose InstrumentFovJson.toOverride
 
             return {
                 version                = GisApp.current
@@ -189,9 +249,18 @@ module GisAppJson =
                 cameraFollowsSource    = Option.defaultValue true cameraFollowsSource
                 spiceKernelLoadSuccess = false
                 projectedImageList        =
-                    { ProjectedImageListModel.initial with
+                    { ProjectedImageListModel.create () with
                         lightingMode = lightingMode
-                        windingCorrection = Option.defaultValue false windingCorrection }
+                        windingCorrection = Option.defaultValue false windingCorrection
+                        // a value this release does not know (a newer scene): the full stack
+                        projectionMode =
+                            projectionStackMode
+                            |> Option.map enum<ProjectionStackMode>
+                            |> Option.filter (fun m -> Enum.IsDefined(typeof<ProjectionStackMode>, m))
+                            |> Option.defaultValue ProjectionStackMode.FullStack
+                        imageDirectory = imageDirectory
+                        pendingStack = Option.defaultValue [] stackFiles
+                        instrumentFovs = InstrumentFov.withOverrides fovs }
                 showMarkers            = Option.defaultValue false showMarkers
 
                 selectedMissionTimeRow = None
@@ -217,6 +286,24 @@ type GisApp with
             // a property of the scene's OPCs, so it travels with the scene (and into
             // PRo3D.Snapshots) like the lighting mode
             do! Json.write "windingCorrection"       x.projectedImageList.windingCorrection
+            // what is projected; travels with the scene (and into PRo3D.Snapshots) like
+            // the lighting mode. Older releases ignore the key.
+            do! Json.write "projectionStackMode"     (int x.projectedImageList.projectionMode)
+            // new key, written only when set: older releases ignore it
+            match x.projectedImageList.imageDirectory with
+            | Some dir -> do! Json.write "projectedImagesDirectory" dir
+            | None -> ()
+            let stackFiles = ProjectedImageListModel.stackFileNames x.projectedImageList
+            if not stackFiles.IsEmpty then
+                do! Json.write "projectedImagesStack" stackFiles
+            // new key, written only when an instrument differs from its kernel default or its default row flip
+            let fovOverrides =
+                x.projectedImageList.instrumentFovs
+                |> HashMap.toList
+                |> List.choose (fun (_, f) -> if InstrumentFov.isOverride f then Some (InstrumentFovJson.ofModel f) else None)
+                |> List.sortBy (fun f -> f.instrument)
+            if not fovOverrides.IsEmpty then
+                do! Json.write "instrumentFovs" fovOverrides
         }
     static member FromJson (_ : GisApp) =
         json {
