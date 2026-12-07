@@ -126,8 +126,11 @@ module Gui =
     /// width of the svg of a plain false-color ramp: bar plus its value labels
     let private rampLegendWidth = 80
 
+    /// keeps clicks on a legend's header/buttons from reaching the render view. mouseup is
+    /// deliberately let through: a drag started in the render view and released over a
+    /// legend must still reach the body's onMouseUp (EndDragging), or the drag never ends.
     let private stopPropagation =
-        "$('#__ID__').on('mousedown mouseup click dblclick contextmenu wheel', function(e) { e.stopPropagation(); });"
+        "$('#__ID__').on('mousedown click dblclick contextmenu wheel', function(e) { e.stopPropagation(); });"
 
     let private dnsLegendTile (m : AdaptiveModel) =
         let legend = m.drawing.dnsColorLegend
