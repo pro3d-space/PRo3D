@@ -1,15 +1,8 @@
 namespace Aardvark.Opc
 
-open Aardvark.Base
+open Aardvark.Opc.Model
 
-// Moved here from ShadowHighlightViewer.fs so that Image.fs (which compiles earlier) can see it.
-type ColorMap =
-    | Magma = 0
-    | Plasma = 1
-    | TwilightShifted = 2
-    | Viridis = 3
-    | PiYG = 4
-    | Vanimo = 5
+open Aardvark.Base
 
 module ColorMap =
     let all =

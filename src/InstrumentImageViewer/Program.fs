@@ -8,7 +8,7 @@ open Aardium
 open Aardvark.UI
 open Aardvark.UI.Giraffe
 
-open InstrumentImageViewer
+open Aardvark.Opc.App
 
 [<EntryPoint; STAThread>]
 let main argv = 
@@ -28,7 +28,9 @@ let main argv =
             app.Runtime :> IRuntime, app :> IDisposable
     use _ = disposable
 
-    use instance = App.app() |> App.start
+    use instance =
+        Aardvark.Opc.App.app runtime 
+        |> App.start
 
     let port = 4321
     Server.startLocalhost port instance.CancellationToken [

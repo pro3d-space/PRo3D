@@ -13,6 +13,7 @@
 		<OutputPath>..\..\bin\Release</OutputPath>
 	</PropertyGroup>
 	<ItemGroup>
+		<Compile Include="Dialogs.fs" />
 		<Compile Include="Model.fs" />		
 		<Compile Include="TiffBandReader.fs" />
 		<Compile Include="GreyscaleSource.fs" />
@@ -35,6 +36,15 @@
 	</ItemGroup>
 	<ItemGroup>
 		<PackageReference Include="BitMiracle.LibJpeg.NET" Version="1.5.324" />
+	</ItemGroup>
+	<ItemGroup>
+		<None Include="paket.references" />
+		<EmbeddedResource Include="resources/plasma.png"/>
+		<EmbeddedResource Include="resources/piyg.png"/>
+		<EmbeddedResource Include="resources/twilight_shifted.png"/>
+		<EmbeddedResource Include="resources/vanimo.png"/>
+		<EmbeddedResource Include="resources/viridis.png"/>
+		<EmbeddedResource Include="resources/magma.png"/>
 	</ItemGroup>
 	<Import Project="..\..\.paket\Paket.Restore.targets" />
 </Project>
