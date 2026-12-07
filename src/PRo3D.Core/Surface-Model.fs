@@ -727,6 +727,11 @@ type Surface = {
     highlightAlways   : bool
     /// false draws the surface untextured: a uniform grey that only the lighting shades
     textureEnabled    : bool
+    /// shows/hides this surface's Color Map legend in the render view's legend dock
+    /// (docs/ColorLegends.md); only drawn while the transfer function is a Ramp whose
+    /// colours are on screen. Kept out of `transferFunction`, which the render path binds
+    /// whole: toggling the legend must not touch the surface's texture bindings.
+    showColorMapLegend : bool
 }
 
 module Surface =
@@ -839,6 +844,7 @@ module Surface =
                     highlightSelected     = true
                     highlightAlways       = false
                     textureEnabled        = true
+                    showColorMapLegend    = false
                 }
         }
 
@@ -904,6 +910,7 @@ module Surface =
             let! highlightSel         = Json.tryRead "highlightSelected"
             let! highlightAl          = Json.tryRead "highlightAlways"
             let! textureEnabled       = Json.tryRead "textureEnabled"
+            let! showColorMapLegend   = Json.tryRead "showColorMapLegend"
 
             return
                 {
@@ -949,6 +956,7 @@ module Surface =
                     highlightSelected     = match highlightSel        with |Some v -> v |None -> true
                     highlightAlways       = match highlightAl         with |Some v -> v |None -> false
                     textureEnabled        = textureEnabled |> Option.defaultValue true
+                    showColorMapLegend    = showColorMapLegend |> Option.defaultValue false
                 }
         }
 
@@ -1022,6 +1030,7 @@ type Surface with
             do! Json.write "highlightSelected"     x.highlightSelected
             do! Json.write "highlightAlways"       x.highlightAlways
             do! Json.write "textureEnabled"        x.textureEnabled
+            do! Json.write "showColorMapLegend"    x.showColorMapLegend
         }
 
 type Picking =

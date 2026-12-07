@@ -105,6 +105,7 @@ module SurfaceUtils =
             highlightSelected     = true
             highlightAlways       = false
             textureEnabled        = true
+            showColorMapLegend    = false
         }
 
     module ObjectFiles =        
@@ -1570,31 +1571,6 @@ module SurfaceApp =
                                   
                 | None -> return div [style "font-style:italic"] [text "no surface selected" ] |> UI.map ScalarsColorLegendMessage 
         }                          
-
-    //TODO LF refactor and simplify, use option.map, bind, default value as described in
-    //https://hackmd.io/C3putqB_QNCwpxWO_oKZJQ#Working-with-Optionmap-Optionbind-and-OptiondefaultValue
-    let showColorLegend (model:AdaptiveSurfaceModel) = 
-        alist {
-            let! guid = model.surfaces.singleSelectLeaf            
-            match guid with
-            | Some i -> 
-                let! exists = (model.surfaces.flat |> AMap.keys) |> ASet.contains i
-                if exists then
-                    let leaf = model.surfaces.flat |> AMap.find i // TODO v5: common be total
-                    let! surf = leaf 
-                    let scalar = 
-                        match surf with 
-                        | AdaptiveSurfaces s -> s.selectedScalar 
-                        | _ -> leaf |> sprintf "wrong type %A; expected AdaptiveSurfaces" |> failwith
-                    let! scalar = scalar
-                    match AdaptiveOption.toOption scalar with
-                    | Some s ->  
-                        yield Incremental.Svg.svg AttributeMap.empty (FalseColorLegendApp.Draw.createFalseColorLegendBasics "ScalarLegend" s.colorLegend)
-                    | None -> yield div [] []
-                else
-                    yield div [] []
-            | None -> yield div [] []
-        } 
 
     let surfacesLeafButtonns (model:AdaptiveSurfaceModel) = 
         let ts = model.surfaces.activeChild
