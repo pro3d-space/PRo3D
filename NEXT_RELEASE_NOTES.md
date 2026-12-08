@@ -14,3 +14,5 @@ release folds them into `PRODUCT_RELEASE_NOTES.md`.
   and an empty list (docs/Build-Deploy-System.md).
 
 ## Pending
+
+- Projected Images panel: **four tabs instead of a column of sections**: *Selected Image*, *Settings* (projection and instrument settings), *Images* (filters, image library, image search) and *Projected Images* (the stack); the arrow on *Selected Image* **shows the selected image in the main view, beside the panel**, so it stays in sight while you work in the other tabs (docs/ProjectedImagesPanel.md)
