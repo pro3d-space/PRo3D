@@ -5,10 +5,7 @@ open Aardvark.Rendering
 open Aardvark.Application.Slim
 open Aardvark.UI
 open Aardium
-open Aardvark.UI
 open Aardvark.UI.Giraffe
-
-open Aardvark.Opc.App
 
 [<EntryPoint; STAThread>]
 let main argv = 
@@ -29,7 +26,7 @@ let main argv =
     use _ = disposable
 
     use instance =
-        Aardvark.Opc.App.app runtime 
+        Aardvark.Opc.App.app 
         |> App.start
 
     let port = 4321
@@ -45,7 +42,5 @@ let main argv =
         debug true
         url "http://localhost:4321/"
     }
-
-
 
     0

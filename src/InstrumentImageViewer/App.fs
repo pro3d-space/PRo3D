@@ -24,7 +24,6 @@ module App =
         blackPoint = { Numeric.init with min = 0.0; max = 254.0; step = 1.0; value = 0.0 }
         whitePoint = { Numeric.init with min = 0.0; max = 255.0; step = 1.0; value = 255.0 }
         applyTransferFunction = false
-        transferSpline = TransferSpline.init
     }
 
     let update (m : Model) (msg : Action) : Model = 
@@ -34,12 +33,6 @@ module App =
         | SetWhitePoint action -> { m with whitePoint = Numeric.update m.whitePoint action }
         | ToggleTransferFunction ->
             { m with applyTransferFunction = not m.applyTransferFunction }
-        | SplineMovePoint (index, x, y) -> { m with transferSpline = TransferSpline.movePoint index x y m.transferSpline }
-        | SplineSetTangent (index, slope) -> { m with transferSpline = TransferSpline.setTangent index slope m.transferSpline }
-        | SplineResetTangent index -> { m with transferSpline = TransferSpline.resetTangent index m.transferSpline }
-        | SplineAddPoint (x, y) -> { m with transferSpline = TransferSpline.addPoint x y m.transferSpline }
-        | SplineRemovePoint index -> { m with transferSpline = TransferSpline.removePoint index m.transferSpline }
-        | ResetSpline -> { m with transferSpline = TransferSpline.init }
         | LoadImage path ->
             let fullPath = Path.GetFullPath path
 
@@ -75,9 +68,14 @@ module App =
         | SetViewportSize size -> { m with viewportSize = size }
         | Nop -> m
 
+    let imageChecks (m : AdaptiveModel) : aval<bool> =
+        AVal.custom (fun token ->
+            let path = m.sourceImagePath.GetValue token
+            match path with
+            | Some p -> File.Exists p && GreyscaleSource.isSingleChannel p
+            | None -> false)
 
     let view
-        (runtime : IRuntime)
         (m : AdaptiveModel)
         (
             showAbsolute2DAnd3DImage :
@@ -112,70 +110,63 @@ module App =
                 | Some _ -> Image.createGreyscaleColormapTexture m.colormap
                 | None -> colormapTextureDefault)
        
-        let greyscaleCounts : aval<int[]> =
-            AVal.custom (fun token ->
+        let rawHistogram =
+            greyscaleSource |> AVal.map (function
+                | Some s ->
+                    let h = Array.zeroCreate<int> 4096
+                    for v in s.values do
+                        let i = int (v * 4095.0f + 0.5f)
+                        h.[i] <- h.[i] + 1
+                    h
+                | None -> Array.zeroCreate 4096)
+
+        let greyscaleCounts =
+            (rawHistogram, m.blackPoint.value, m.whitePoint.value)
+            |||> AVal.map3 (fun h black white ->
+                let white = max (black + 1.0) white
                 let counts = Array.zeroCreate<int> 256
+                for i in 0 .. h.Length - 1 do
+                    let grey = 255.0 * float i / 4095.0
+                    let b = int (round (255.0 * GreyscaleColor.clamp01 ((grey - black) / (white - black))))
+                    counts.[b] <- counts.[b] + h.[i]
+                counts)
 
-                let black = m.blackPoint.value.GetValue token
-                let white = max (black + 1.0) (m.whitePoint.value.GetValue token)
-
-                match greyscaleSource.GetValue token with
-                | Some source ->
-                    for value in source.values do
-                        let grey = 255.0 * float value
-                        let stretched =
-                            255.0 * GreyscaleColor.clamp01 ((grey - black) / (white - black))
-                            |> round
-                            |> int
-                        counts.[stretched] <- counts.[stretched] + 1
-                | None -> ()
-
-                counts
-            )
+        let histogramPath : aval<string> =
+            greyscaleCounts |> AVal.map (fun c ->
+                let maxC = float (max 1 (Array.max c))
+                let sb = Text.StringBuilder "M0,100"
+                for i in 0 .. 255 do
+                    let y = 100.0 - 100.0 * float c.[i] / maxC
+                    sb.Append(sprintf " L%d,%.1f L%d,%.1f" i y (i + 1) y) |> ignore
+                sb.Append(" L256,100 Z").ToString())
 
         let greyscaleHistogramView =
-            Incremental.div AttributeMap.empty (
-                alist {
+            // only "d" is adaptive; fill etc. are constant
+            let pathAttributes =
+                AttributeMap.ofAMap (
+                    amap {
+                        yield attribute "fill" "#aaa"
+                        let! d = histogramPath
+                        yield attribute "d" d
+                    })
 
-                    let! counts = greyscaleCounts
-                    let maxCount = counts |> Array.max |> max 1
+            div [] [
+                text "Pixels"
 
-                    yield
-                        div [] [
-                            text "Pixels"
+                Svg.svg [
+                    attribute "viewBox" "0 0 256 100"
+                    attribute "preserveAspectRatio" "none"
+                    style "display: block; width: 100%; height: 120px; border-left: 1px solid #aaa; border-bottom: 1px solid #aaa;"
+                ] [
+                    Incremental.Svg.path pathAttributes
+                ]
 
-                            div [
-                                style "height: 120px; display: flex; align-items: flex-end; border-left: 1px solid #aaa; border-bottom: 1px solid #aaa;"
-                            ] [
-                                for grey in 0 .. 255 do
-                                    div [
-                                        attribute
-                                            "title"
-                                            (sprintf
-                                                "Grey value %d: %d pixels"
-                                                grey
-                                                counts.[grey])
-
-                                        style (
-                                            sprintf
-                                                "flex: 1; min-width: 1px; height: %.2f%%; background: #aaa;"
-                                                (100.0
-                                                    * float counts.[grey]
-                                                    / float maxCount)
-                                        )
-                                    ] []
-                            ]
-
-                            div [
-                                style "display: flex; justify-content: space-between;"
-                            ] [
-                                text "0 (black)"
-                                text "Grey value"
-                                text "255 (white)"
-                            ]
-                        ]
-                }
-            )
+                div [ style "display: flex; justify-content: space-between;" ] [
+                    text "0 (black)"
+                    text "Grey value"
+                    text "255 (white)"
+                ]
+            ]
 
         let jsImportDialog =
             "top.aardvark.dialog.showOpenDialog({title: 'Select image', filters: [{name: 'Images', extensions: ['mbi', 'json', 'tif', 'tiff', 'nc', 'png', 'jpg', 'jpeg', 'webp']}], properties: ['openFile']}).then(result => {if (!result.canceled && result.filePaths && result.filePaths.length > 0) {aardvark.processEvent('__ID__', 'onchoose', result.filePaths);}}).catch(error => {console.error('Could not open image dialog:', error);});"
@@ -335,19 +326,18 @@ module App =
                 ]
             ])
 
-    let viewFull (runtime : IRuntime) (m : AdaptiveModel) = 
+    let viewFull (m : AdaptiveModel) = 
         Log.warn "viewFull called"
         let showImage path outputTex colormapTex gpuSettings width height =
                     Image.view2DAnd3DImageAbsolute path gpuSettings m.colormap m.imageWidth m.imageHeight
-        view runtime m showImage 
+        view m showImage 
         
     let app
-        (runtime : IRuntime)
         : App<Model, AdaptiveModel, Action> =
         {
             initial = initial
             update = update
             unpersist = Unpersist.instance
             threads = fun _ -> ThreadPool.empty
-            view = viewFull runtime //fun m -> view runtime m showAbsolute2DAnd3DImage
+            view = viewFull 
         }

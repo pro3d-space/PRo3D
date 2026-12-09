@@ -70,10 +70,6 @@ module TiffBandReader =
                 bitsPerSample
 
 
-
-
-
-
     let tryReadTiffBandAsFloat
         (path : string)
         (channelIndex : int)

@@ -42,7 +42,6 @@ module Image =
     let createGreyscaleColormapTexture
         (colorMap : aval<ColorMap>)
         : aval<ITexture> =
-
         
         AVal.custom (fun token ->
             let selectedMap = colorMap.GetValue token
@@ -117,25 +116,7 @@ module Image =
             do! DefaultSurfaces.trafo
             do! GreyscaleShaders.greyscale
         }
-
-               
-    let createSplineTexture
-        (spline : aval<TransferSpline>)
-        (samples : int)
-        : aval<ITexture> =
-
-        spline
-        |> AVal.map (fun s ->
-            let image = PixImage<float32>(Col.Format.Gray, V2i(samples, 1))
-            let data = image.Volume.Data
-
-            for i in 0 .. samples - 1 do
-                let x = float i / float (samples - 1)
-                data.[i] <- float32 (TransferSpline.evaluate s x)
-
-            PixTexture2d(PixImageMipMap [| image :> PixImage |], false) :> ITexture)
-
-    
+            
     let createStretchedGreyscaleTexture
         (sourcePath : aval<Option<string>>)
         (blackPoint : aval<float>)
@@ -188,8 +169,7 @@ module Image =
                 DefaultTextures.checkerboard.GetValue()
         )
 
-
-    
+            
     let colorMapDataUrl (colorMap : ColorMap) =
         let fileName = ColorMap.getColorMapFileName colorMap
 
