@@ -92,6 +92,8 @@ module Image =
         (whitePoint : aval<float>)
         (applyTransferFunction : aval<bool>)
         (colorMap : aval<ColorMap>)
+        (imageWidth : aval<int>)
+        (imageHeight : aval<int>)
         : ISg =
 
         let greyMin = blackPoint |> AVal.map (fun b -> float32 (b / 255.0))
@@ -99,12 +101,18 @@ module Image =
             (blackPoint, whitePoint)
             ||> AVal.map2 (fun b w -> float32 ((max (b + 1.0) w) / 255.0))
 
+
+        let imageSize =
+            (imageWidth, imageHeight)
+            ||> AVal.map2 (fun w h -> V2i(w, h))   
+
         Sg.fullScreenQuad
         |> CoreSg.texture "GreyRawTexture" (createRawGreyscaleTexture sourcePath)
         |> CoreSg.texture "GreyColormapTexture" (createGreyscaleColormapTexture colorMap)
         |> CoreSg.uniform "GreyMin" greyMin
         |> CoreSg.uniform "GreyMax" greyMax
         |> CoreSg.uniform "GreyUseColormap" applyTransferFunction
+        |> CoreSg.uniform "GreyscaleImageSize" (imageSize)
         |> CoreSg.shader {
             do! DefaultSurfaces.trafo
             do! GreyscaleShaders.greyscale
@@ -210,11 +218,17 @@ module Image =
 
         | None ->
             ""
-
+ 
+    let onResize (cb : V2i -> 'msg) =
+        onEvent "onresize" ["{ X: $(this).width(), Y: $(this).height() }"]
+            (List.head >> Pickler.json.UnPickleOfString >> cb)
+    
     let view2DAnd3DImageAbsolute
         (sourceImagePath : aval<Option<string>>)
         (gpuSettings : aval<float * float * bool * float * float * float>)
-        (colormap : aval<ColorMap>) =
+        (colormap : aval<ColorMap>) 
+        (imageWidth : aval<int>)
+        (imageHeight : aval<int>)=
 
         let instrumentVisualization =
             createGreyscaleScene
@@ -223,6 +237,8 @@ module Image =
                 (AVal.map (fun (_, w, _, _, _, _) -> w) gpuSettings)
                 (AVal.map (fun (_, _, applyColormap, _, _, _) -> applyColormap) gpuSettings)
                 colormap
+                imageWidth
+                imageHeight
             |> Sg.noEvents
 
         let cameraView = CameraView.look V3d.OOI V3d.OON V3d.OIO
@@ -232,7 +248,7 @@ module Image =
                 div [] [
                     div [] [
                         // the 2D control
-                        let leftControl = [style "position: fixed; left: 0; top: 0; width: 100%; height: 100%"; attribute "showLoader" "false"]
+                        let leftControl = [style "position: fixed; left: 0; top: 0; width: 100%; height: 100%"; attribute "showLoader" "false"; onResize SetViewportSize]
                         renderControl (AVal.constant (Camera.create cameraView frustum2D)) leftControl instrumentVisualization
                     
                     ]

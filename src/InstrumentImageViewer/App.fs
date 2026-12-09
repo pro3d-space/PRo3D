@@ -72,6 +72,7 @@ module App =
                                     texture = fullPath
                                 }
                     }
+        | SetViewportSize size -> { m with viewportSize = size }
         | Nop -> m
 
 
@@ -189,31 +190,7 @@ module App =
 
         let outputTexture : aval<ITexture> =
             Log.warn "Using GPU transfer function for rendering"
-            AVal.constant (DefaultTextures.checkerboard.GetValue())
-
-        //let transferFunctionReference : aval<ColorMap * bool> =
-        //    (m.colormap, m.applyTransferFunction) ||> AVal.map2 (fun c b -> c, b)
-
-        //let transferFunctionEditor =
-        //    div [] [
-        //        Html.table [
-        //            Html.row "False Color:" [
-        //                Html.SemUi.dropDown
-        //                    (transferFunctionReference |> AVal.map fst)
-        //                    SetColorMap
-        //            ]
-        //        ]
-        //        Incremental.div AttributeMap.empty (
-        //            alist {
-        //                let! (colorMap, useFalseColor) = transferFunctionReference
-        //                if useFalseColor then
-        //                    yield
-        //                        img [
-        //                            attribute "src" (Image.colorMapDataUrl colorMap)
-        //                            style "display: block; width: 100%; height: 28px; margin-top: 10px;"
-        //                        ]
-        //            })
-        //    ]
+            AVal.constant (DefaultTextures.checkerboard.GetValue())       
 
         let accordionHist text' icon active styling content' =
             let title = if active then "title active inverted" else "title inverted"
@@ -354,14 +331,14 @@ module App =
                         m.imageHeight
                 ]
                 div [style "position: fixed; left: 20px; top: 20px; width: 400px"] [
-                    accordion "Texture Mapping" "file image outline" false (clazz "ui inverted segment") [ content ]
+                    accordion "Histogram and Colormap" "file image outline" false (clazz "ui inverted segment") [ content ]
                 ]
             ])
 
     let viewFull (runtime : IRuntime) (m : AdaptiveModel) = 
         Log.warn "viewFull called"
         let showImage path outputTex colormapTex gpuSettings width height =
-                    Image.view2DAnd3DImageAbsolute path gpuSettings m.colormap
+                    Image.view2DAnd3DImageAbsolute path gpuSettings m.colormap m.imageWidth m.imageHeight
         view runtime m showImage 
         
     let app

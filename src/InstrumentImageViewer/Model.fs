@@ -185,5 +185,6 @@ type Action =
     | SplineRemovePoint of int
     | ResetSpline    
     | LoadImage of string 
+    | SetViewportSize of V2i
     | Nop
 
