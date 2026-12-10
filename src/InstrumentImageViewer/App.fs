@@ -12,7 +12,6 @@ open System.IO
 open Aardvark.Opc.Model
 
 module App =
-
     
     let initial : Model = {
         image = None;
@@ -24,6 +23,7 @@ module App =
         blackPoint = { Numeric.init with min = 0.0; max = 254.0; step = 1.0; value = 0.0 }
         whitePoint = { Numeric.init with min = 0.0; max = 255.0; step = 1.0; value = 255.0 }
         applyTransferFunction = false
+        source = None   
     }
 
     let update (m : Model) (msg : Action) : Model = 
@@ -36,89 +36,56 @@ module App =
         | LoadImage path ->
             let fullPath = Path.GetFullPath path
 
-            if not (File.Exists fullPath) then
-                Log.warn "Image file does not exist: %s" fullPath
+            match GreyscaleSource.tryLoad fullPath with
+            | Result.Error error ->
+                Log.warn "Could not load greyscale image: %s" error
                 m
-            elif not (GreyscaleSource.isSingleChannel fullPath) then
-                Log.warn "Not a single-channel greyscale image: %s" fullPath
-                m
-            else
-                match GreyscaleSource.tryLoad fullPath with
-                | Result.Error error ->
-                    Log.warn "Could not load greyscale image: %s" error
-                    m
 
-                | Result.Ok source ->
-                    {
-                        m with
-                            sourceImagePath = Some fullPath
-                            imageWidth = source.width
-                            imageHeight = source.height
-                            image =
-                                Some {
-                                    colorMap = m.colormap
-                                    useFalseColor = false
-                                    defaultMinValues = [ 0.0 ]
-                                    defaultMaxValues = [ 255.0 ]
-                                    inputMinValue = m.blackPoint
-                                    inputMaxValue = m.whitePoint
-                                    texture = fullPath
-                                }
-                    }
+            | Result.Ok source ->
+                {
+                    m with
+                        sourceImagePath = Some fullPath
+                        source = Some source
+                        imageWidth = source.width
+                        imageHeight = source.height
+                        image =
+                            Some {
+                                colorMap = m.colormap
+                                useFalseColor = false
+                                defaultMinValues = [ 0.0 ]
+                                defaultMaxValues = [ 255.0 ]
+                                inputMinValue = m.blackPoint
+                                inputMaxValue = m.whitePoint
+                                texture = fullPath
+                            }
+                }
         | SetViewportSize size -> { m with viewportSize = size }
         | Nop -> m
-
-    let imageChecks (m : AdaptiveModel) : aval<bool> =
-        AVal.custom (fun token ->
-            let path = m.sourceImagePath.GetValue token
-            match path with
-            | Some p -> File.Exists p && GreyscaleSource.isSingleChannel p
-            | None -> false)
 
     let view
         (m : AdaptiveModel)
         (
             showAbsolute2DAnd3DImage :
-                aval<Option<string>> ->
-                aval<ITexture> ->                 // outputTexture
-                aval<ITexture> ->                 // colormapTexture
+                aval<Option<GreyscaleSourceImage>> ->
                 aval<float * float * bool * float * float * float> ->     // gpuSettings
                 aval<int> ->                      // imageWidth
                 aval<int> ->                      // imageHeight
                 DomNode<Action>
         ) =
-
-        // does the sourceImagePath always point to the correct file? 
-        let greyscaleSourcePath : aval<Option<string>> =
-            m.sourceImagePath |> AVal.map (Option.filter File.Exists)
-    
-        let greyscaleSource =
-            greyscaleSourcePath
-            |> AVal.map (Option.bind (fun path ->
-                match GreyscaleSource.tryLoad path with
-                | Result.Ok source -> Some source
-                | Result.Error error ->
-                    Log.warn "Could not load greyscale image %s: %s" path error
-                    None))
-
-        let colormapTextureDefault = 
-                    Image.createGreyscaleColormapTexture m.colormap 
-
-        let colormapTexture =
-            greyscaleSourcePath
-            |> AVal.bind (function
-                | Some _ -> Image.createGreyscaleColormapTexture m.colormap
-                | None -> colormapTextureDefault)
-       
+            
+        let greyscaleSource = m.source 
+               
         let rawHistogram =
-            greyscaleSource |> AVal.map (function
-                | Some s ->
+            greyscaleSource |> AVal.map (fun s ->
+                match s with
+                | Some source ->
                     let h = Array.zeroCreate<int> 4096
-                    for v in s.values do
+                    for v in source.values do
                         let i = int (v * 4095.0f + 0.5f)
                         h.[i] <- h.[i] + 1
                     h
-                | None -> Array.zeroCreate 4096)
+                | None -> Array.zeroCreate<int> 4096
+            )
 
         let greyscaleCounts =
             (rawHistogram, m.blackPoint.value, m.whitePoint.value)
@@ -178,11 +145,6 @@ module App =
                 let useColormap = m.applyTransferFunction.GetValue token
                 black, white, useColormap, 0.0, 0.0, 0.0)
       
-
-        let outputTexture : aval<ITexture> =
-            Log.warn "Using GPU transfer function for rendering"
-            AVal.constant (DefaultTextures.checkerboard.GetValue())       
-
         let accordionHist text' icon active styling content' =
             let title = if active then "title active inverted" else "title inverted"
             let content = if active then "content active" else "content"
@@ -314,22 +276,20 @@ module App =
 
                 div [] [
                     showAbsolute2DAnd3DImage
-                        m.sourceImagePath
-                        outputTexture                        
-                        colormapTexture
+                        m.source
                         gpuSettings
                         m.imageWidth
                         m.imageHeight
                 ]
                 div [style "position: fixed; left: 20px; top: 20px; width: 400px"] [
-                    accordion "Histogram and Colormap" "file image outline" false (clazz "ui inverted segment") [ content ]
+                    accordion "Image" "file image outline" false (clazz "ui inverted segment") [ content ]
                 ]
             ])
 
     let viewFull (m : AdaptiveModel) = 
         Log.warn "viewFull called"
-        let showImage path outputTex colormapTex gpuSettings width height =
-                    Image.view2DAnd3DImageAbsolute path gpuSettings m.colormap m.imageWidth m.imageHeight
+        let showImage source gpuSettings width height =
+                    Image.view2DAnd3DImageAbsolute source gpuSettings m.colormap m.imageWidth m.imageHeight
         view m showImage 
         
     let app

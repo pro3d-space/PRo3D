@@ -25,7 +25,6 @@ module GreyscaleShaders =
             addressV WrapMode.Clamp
         }
 
-
     type UniformScope with
         /// black point on the normalized [0,1] image
         member x.GreyMin : float32 = uniform?GreyMin

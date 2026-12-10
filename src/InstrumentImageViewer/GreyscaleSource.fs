@@ -3,82 +3,42 @@ namespace Aardvark.Opc
 open System
 open System.IO
 open System.Text.Json
-open System.Collections.Concurrent
 open Aardvark.Base
 open BitMiracle.LibTiff.Classic
+open Aardvark.Opc.Model
 
 
 // --- mostly Claude ---
 
-/// A single-channel image for greyscale mode, already normalized for display.
-/// values are in [0, 1], row-major (index = y * width + x).
-/// rangeMin / rangeMax are the raw data values that map to 0 and 1.
-type GreyscaleSourceImage =
-    {
-        width    : int
-        height   : int
-        values   : float32[]
-        rangeMin : float
-        rangeMax : float
-    }
 
-/// Loads images for greyscale mode.
-/// PixImage<byte> squeezes 16-bit and float TIFFs into 8 bits, which turns calibrated
-/// data such as reflectance 0..0.5 black. TIFFs with more than 8 bits per sample are
-/// therefore read raw and auto-stretched (foreground histogram, see BandValueRange);
-/// everything else keeps the old 8-bit behaviour (value / 255).
-/// Place this file after TiffBandReader.fs and before Image.fs in the .fsproj.
 module GreyscaleSource =
 
-    /// True if the file starts with a TIFF or BigTIFF header, regardless of its name.
-    /// (LibTiff in the old TiffLoader also ignored the name, so "x.tif.json" loads too.)
-    let isTiffFile (path : string) =
+    type private FileKind = TiffFile | JsonFile | OtherFile
+
+    /// One read of the first bytes decides TIFF / JSON / other.
+    let private sniff (path : string) : FileKind =
         try
             use stream = File.OpenRead path
-            let header = Array.zeroCreate<byte> 4
+            let header = Array.zeroCreate<byte> 64
+            let n = stream.Read(header, 0, header.Length)
 
-            stream.Read(header, 0, 4) = 4 &&
-                match header with
-                | [| 0x49uy; 0x49uy; 42uy; 0uy |]        // "II*" little-endian TIFF
-                | [| 0x4Duy; 0x4Duy; 0uy; 42uy |]        // "MM*" big-endian TIFF
-                | [| 0x49uy; 0x49uy; 43uy; 0uy |]        // BigTIFF, little-endian
-                | [| 0x4Duy; 0x4Duy; 0uy; 43uy |] -> true // BigTIFF, big-endian
-                | _ -> false
-        with _ ->
-            false
+            let isTiff =
+                n >= 4 &&
+                ((header.[0] = 0x49uy && header.[1] = 0x49uy && (header.[2] = 42uy || header.[2] = 43uy) && header.[3] = 0uy) ||
+                 (header.[0] = 0x4Duy && header.[1] = 0x4Duy && header.[2] = 0uy && (header.[3] = 42uy || header.[3] = 43uy)))
 
-    let private isTiff (path : string) =
-        isTiffFile path
-
-    /// SAMPLESPERPIXEL and BITSPERSAMPLE from the TIFF header.
-    let private tryReadTiffLayout (path : string) : Option<int * int> =
-        try
-            use tif = Tiff.Open(path, "r")
-            if isNull tif then
-                None
+            if isTiff then TiffFile
             else
-                let samplesPerPixel = tif.GetFieldDefaulted(TiffTag.SAMPLESPERPIXEL).[0].ToInt()
-                let bitsPerSample = tif.GetFieldDefaulted(TiffTag.BITSPERSAMPLE).[0].ToInt()
-                Some (samplesPerPixel, bitsPerSample)
+                let isSkippable (b : byte) =
+                    b = 0xEFuy || b = 0xBBuy || b = 0xBFuy || b = 0x20uy || b = 0x09uy || b = 0x0Duy || b = 0x0Auy
+                match header |> Seq.take n |> Seq.tryFind (isSkippable >> not) with
+                | Some b when b = byte '{' || b = byte '[' -> JsonFile
+                | _ -> OtherFile
         with _ ->
-            None
+            OtherFile
 
-    let private needsRawTiffLoading (path : string) =
-        isTiff path &&
-            match tryReadTiffLayout path with
-            | Some (_, bitsPerSample) -> bitsPerSample > 8
-            | None -> false
-
-    let private looksLikeJson (path : string) =
-        try
-            use stream = File.OpenRead path
-            let mutable b = stream.ReadByte()
-            // skip UTF-8 BOM and whitespace
-            while b = 0xEF || b = 0xBB || b = 0xBF || b = 0x20 || b = 0x09 || b = 0x0D || b = 0x0A do
-                b <- stream.ReadByte()
-            b = int '{' || b = int '['
-        with _ ->
-            false
+    /// Kept for other callers.
+    let isTiffFile (path : string) = sniff path = TiffFile
 
     /// All string values anywhere in the JSON document.
     let private jsonStrings (path : string) : list<string> =
@@ -99,130 +59,111 @@ module GreyscaleSource =
 
     /// A JSON descriptor (e.g. "x.tif.json") is resolved to the image file it references:
     /// every string in it is tried as a path (absolute, or relative to the JSON's folder),
-    /// TIFFs first. Any other file is returned unchanged.
-    let resolveImagePath (path : string) : Result<string, string> =
-        if not (looksLikeJson path) then
-            Result.Ok path
-        else
-            let jsonPath = Path.GetFullPath path
-            let directory = Path.GetDirectoryName jsonPath
-            let strings = try jsonStrings jsonPath with _ -> []
+    /// TIFFs first.
+    let private resolveJson (path : string) : Result<string, string> =
+        let jsonPath = Path.GetFullPath path
+        let directory = Path.GetDirectoryName jsonPath
+        let strings = try jsonStrings jsonPath with _ -> []
 
-            let candidates =
-                strings
-                |> List.choose (fun s ->
-                    try
-                        let s = if s.StartsWith("file:", StringComparison.OrdinalIgnoreCase) then Uri(s).LocalPath else s
-                        let full = Path.GetFullPath(if Path.IsPathRooted s then s else Path.Combine(directory, s))
-                        if File.Exists full && not (String.Equals(full, jsonPath, StringComparison.OrdinalIgnoreCase))
-                        then Some full
-                        else None
-                    with _ ->
-                        None
-                )
-                |> List.distinct
-
-            match candidates |> List.tryFind isTiffFile, candidates with
-            | Some image, _
-            | None, image :: _ ->
-                Log.line "greyscale: %s -> image %s" jsonPath image
-                Result.Ok image
-            | None, [] ->
-                Result.Error (
-                    sprintf "%s is JSON and none of its values is an existing file. Values: %s"
-                        jsonPath (String.Join(" | ", strings)))
-
-    let private isSingleChannelFile (path : string) : bool =
-        if isTiff path then
-            match tryReadTiffLayout path with
-            | Some (samplesPerPixel, _) -> samplesPerPixel = 1
-            | None -> false
-        else
-            try PixImage<byte>(path).ChannelCount = 1
-            with _ -> false
-
-    /// True for greyscale images. Reads only the header for TIFFs; follows JSON descriptors.
-    let isSingleChannel (path : string) : bool =
-        match resolveImagePath path with
-        | Result.Ok image -> isSingleChannelFile image
-        | Result.Error _ -> false
-
-    let private clamp01 (value : float) =
-        if value < 0.0 then 0.0 elif value > 1.0 then 1.0 else value
-
-    let private loadRawTiff (path : string) : Result<GreyscaleSourceImage, string> =
-        match TiffBandReader.tryReadTiffBandAsFloat path 0 with
-        | Result.Error error ->
-            Result.Error error
-
-        | Result.Ok (width, height, raw) ->
-            let rangeMin, rangeMax =
-                match BandValueRange.compute raw with
-                | Some range -> range.displayMin, range.displayMax
-                | None -> 0.0, 1.0
-
-            // BandValueRange guarantees rangeMax > rangeMin
-            let scale = 1.0 / (rangeMax - rangeMin)
-
-            let values =
-                raw
-                |> Array.map (fun value ->
-                    if Double.IsFinite value then float32 (clamp01 ((value - rangeMin) * scale))
-                    else 0.0f
-                )
-
-            Log.line "greyscale: %s stretched from [%g, %g] to [0, 1]" path rangeMin rangeMax
-
-            Result.Ok {
-                width = width
-                height = height
-                values = values
-                rangeMin = rangeMin
-                rangeMax = rangeMax
-            }
-
-    let private loadByteImage (path : string) : Result<GreyscaleSourceImage, string> =
-        let source = PixImage<byte>(path).ToPixImage<byte>(Col.Format.Gray)
-        let pixels = source.GetMatrix<byte>()
-        let width = source.Size.X
-        let height = source.Size.Y
-
-        let values =
-            Array.init (width * height) (fun index ->
-                float32 pixels.[index % width, index / width] / 255.0f
-            )
-
-        Result.Ok {
-            width = width
-            height = height
-            values = values
-            rangeMin = 0.0
-            rangeMax = 255.0
-        }
-
-    // keyed by path, size and write time, so an overwritten file is reloaded;
-    // the black/white point sliders re-run the textures, this avoids re-decoding each time
-    let private cache =
-        ConcurrentDictionary<struct (string * int64 * int64), Lazy<Result<GreyscaleSourceImage, string>>>()
-
-    let private tryLoadFile (path : string) : Result<GreyscaleSourceImage, string> =
-        try
-            let info = FileInfo path
-            let key = struct (info.FullName, info.Length, info.LastWriteTimeUtc.Ticks)
-
-            let load () =
+        let candidates =
+            strings
+            |> List.choose (fun s ->
                 try
-                    if needsRawTiffLoading path then loadRawTiff path
-                    else loadByteImage path
-                with error ->
-                    Result.Error error.Message
+                    let s = if s.StartsWith("file:", StringComparison.OrdinalIgnoreCase) then Uri(s).LocalPath else s
+                    let full = Path.GetFullPath(if Path.IsPathRooted s then s else Path.Combine(directory, s))
+                    if File.Exists full && not (String.Equals(full, jsonPath, StringComparison.OrdinalIgnoreCase))
+                    then Some full
+                    else None
+                with _ ->
+                    None
+            )
+            |> List.distinct
 
-            cache.GetOrAdd(key, fun _ -> lazy (load ())).Value
-        with error ->
-            Result.Error error.Message
+        match candidates |> List.tryFind isTiffFile, candidates with
+        | Some image, _
+        | None, image :: _ ->
+            Log.line "greyscale: %s -> image %s" jsonPath image
+            Result.Ok image
+        | None, [] ->
+            Result.Error (
+                sprintf "%s is JSON and none of its values is an existing file. Values: %s"
+                    jsonPath (String.Join(" | ", strings)))
 
-    /// Loads a greyscale image; a JSON descriptor is first resolved to the image it references.
+    /// Returns the actual image path and its kind; JSON is followed once.
+    let private resolve (path : string) : Result<string * FileKind, string> =
+        match sniff path with
+        | JsonFile -> resolveJson path |> Result.map (fun image -> image, sniff image)
+        | kind -> Result.Ok (path, kind)
+
+    let resolveImagePath (path : string) : Result<string, string> =
+        resolve path |> Result.map fst
+
+    let private clamp01 (v : float) = if v < 0.0 then 0.0 elif v > 1.0 then 1.0 else v
+
+    let private stretchRaw (path : string) (width : int) (height : int) (raw : float[]) =
+        let rangeMin, rangeMax =
+            match BandValueRange.compute raw with
+            | Some r -> r.displayMin, r.displayMax
+            | None -> 0.0, 1.0
+
+        let scale = 1.0 / (rangeMax - rangeMin)
+        let values =
+            raw |> Array.map (fun v ->
+                if Double.IsFinite v then float32 (clamp01 ((v - rangeMin) * scale)) else 0.0f)
+
+        Log.line "greyscale: %s stretched from [%g, %g] to [0, 1]" path rangeMin rangeMax
+        { width = width; height = height; values = values; rangeMin = rangeMin; rangeMax = rangeMax }
+
+    /// Decodes once and checks the channel count on the decoded image.
+    let private loadByteImage (path : string) : Result<GreyscaleSourceImage, string> =
+        let image = PixImage<byte>(path)
+
+        if image.ChannelCount <> 1 then
+            Result.Error (sprintf "Not a single-channel greyscale image (%d channels): %s" image.ChannelCount path)
+        else
+            let width, height = image.Size.X, image.Size.Y
+            let values = Array.zeroCreate<float32> (width * height)
+            let channel = image.GetChannel(0L)
+
+            for y in 0 .. height - 1 do
+                let row = y * width
+                for x in 0 .. width - 1 do
+                    values.[row + x] <- float32 channel.[x, y] / 255.0f
+
+            Result.Ok { width = width; height = height; values = values; rangeMin = 0.0; rangeMax = 255.0 }
+
+    /// Opens the TIFF once: layout check and (for >8 bit) pixel read share the handle.
+    let private loadTiff (path : string) : Result<GreyscaleSourceImage, string> =
+        let deep =
+            use tif = Tiff.Open(path, "r")
+            if isNull tif then
+                Some (Result.Error (sprintf "Could not open TIFF file: %s" path))
+            else
+                let samplesPerPixel = tif.GetFieldDefaulted(TiffTag.SAMPLESPERPIXEL).[0].ToInt()
+                let bitsPerSample = tif.GetFieldDefaulted(TiffTag.BITSPERSAMPLE).[0].ToInt()
+
+                if samplesPerPixel <> 1 then
+                    Some (Result.Error (sprintf "Not a single-channel greyscale image (%d samples per pixel): %s" samplesPerPixel path))
+                elif bitsPerSample > 8 then
+                    TiffBandReader.readTiffBandAsFloat tif 0
+                    |> Result.map (fun (w, h, raw) -> stretchRaw path w h raw)
+                    |> Some
+                else
+                    None // 8-bit: let PixImage handle it (palette, MINISWHITE, ...)
+
+        match deep with
+        | Some result -> result
+        | None -> loadByteImage path   // runs after the LibTiff handle is closed
+
+    /// Single entry point: existence, JSON, channel check and decode.
     let tryLoad (path : string) : Result<GreyscaleSourceImage, string> =
-        match resolveImagePath path with
-        | Result.Ok image -> tryLoadFile image
-        | Result.Error error -> Result.Error error
+        if not (File.Exists path) then
+            Result.Error (sprintf "Image file does not exist: %s" path)
+        else
+            try
+                match resolve path with
+                | Result.Error e -> Result.Error e
+                | Result.Ok (image, TiffFile) -> loadTiff image
+                | Result.Ok (image, _) -> loadByteImage image
+            with error ->
+                Result.Error error.Message

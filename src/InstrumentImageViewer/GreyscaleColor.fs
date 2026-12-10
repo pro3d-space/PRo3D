@@ -2,26 +2,7 @@ namespace Aardvark.Opc
 
 open Aardvark.Opc.Model
 
-open Aardvark.Base
-
-module ColorMap =
-    let all =
-        [ ColorMap.Magma; ColorMap.Plasma; ColorMap.TwilightShifted
-          ColorMap.Viridis; ColorMap.PiYG; ColorMap.Vanimo ]
-
-    let next (map : ColorMap) =
-        let i = all |> List.findIndex ((=) map)
-        all.[(i + 1) % all.Length]
-
-    let getColorMapFileName (map : ColorMap) =
-        match map with
-        | ColorMap.Magma -> "magma.png"
-        | ColorMap.Plasma -> "plasma.png"
-        | ColorMap.TwilightShifted -> "twilight_shifted.png"
-        | ColorMap.Viridis -> "viridis.png"
-        | ColorMap.PiYG -> "piyg.png"
-        | ColorMap.Vanimo -> "vanimo.png"
-        | _ -> "magma.png"
+open Aardvark.Base  
 
 // Replaces ImageMath.clamp01 and RgbComposite.sampleColorMap from the original project.
 module GreyscaleColor =

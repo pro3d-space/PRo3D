@@ -6,8 +6,6 @@ open Aardvark.Application
 open FSharp.Data.Adaptive
 open System.IO
 
-open System.Reflection
-
 open Example.GLTF
 
 [<EntryPoint>]

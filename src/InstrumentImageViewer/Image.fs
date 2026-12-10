@@ -18,25 +18,15 @@ module Image =
 
     /// GPU path: normalized [0,1] float32 values, full precision.
     let createRawGreyscaleTexture
-        (sourcePath : aval<Option<string>>)
+        (source : aval<Option<GreyscaleSourceImage>>)
         : aval<ITexture> =
-
-        AVal.custom (fun token ->
-            match sourcePath.GetValue token with
-            | Some path when File.Exists path ->
-                match GreyscaleSource.tryLoad path with
-                | Result.Ok source ->
-                    let output = PixImage<float32>(Col.Format.Gray, V2i(source.width, source.height))
-                    Array.blit source.values 0 output.Volume.Data 0 source.values.Length
-                    PixTexture2d(PixImageMipMap [| output :> PixImage |], false) :> ITexture
-
-                | Result.Error error ->
-                    Log.warn "Could not load greyscale image %s: %s" path error
-                    DefaultTextures.checkerboard.GetValue()
-
-            | _ ->
-                DefaultTextures.checkerboard.GetValue()
-        )
+        source |> AVal.map (function
+            | Some s ->
+                let output = PixImage<float32>(Col.Format.Gray, V2i(s.width, s.height))
+                Array.blit s.values 0 output.Volume.Data 0 s.values.Length
+                PixTexture2d(PixImageMipMap [| output :> PixImage |], false) :> ITexture
+            | None ->
+                DefaultTextures.checkerboard.GetValue())
 
     /// 256 x 1 lookup texture for the selected colormap.
     let createGreyscaleColormapTexture
@@ -52,41 +42,10 @@ module Image =
                 pixels.[x, 0] <- GreyscaleColor.sampleColorMap selectedMap (float x / 255.0)
 
             PixTexture2d(PixImageMipMap [| palette :> PixImage |], false) :> ITexture
-        )
-
-    /// 256-bin histogram of the image after the black/white stretch
-    /// (same logic as greyscaleCounts in the original App.fs, without the UI).
-    let greyscaleCounts
-        (sourcePath : aval<Option<string>>)
-        (blackPoint : aval<float>)
-        (whitePoint : aval<float>)
-        : aval<int[]> =
-
-        AVal.custom (fun token ->
-            let counts = Array.zeroCreate<int> 256
-            let black = blackPoint.GetValue token
-            let white = max (black + 1.0) (whitePoint.GetValue token)
-
-            match sourcePath.GetValue token with
-            | Some path when File.Exists path ->
-                match GreyscaleSource.tryLoad path with
-                | Result.Ok source ->
-                    for value in source.values do
-                        let grey = 255.0 * float value
-                        let bin =
-                            255.0 * GreyscaleColor.clamp01 ((grey - black) / (white - black))
-                            |> round
-                            |> int
-                        counts.[bin] <- counts.[bin] + 1
-                | Result.Error error ->
-                    Log.warn "Could not load greyscale histogram source: %s" error
-            | _ -> ()
-
-            counts
-        )
+        )    
 
     let createGreyscaleScene
-        (sourcePath : aval<Option<string>>)
+        (source : aval<Option<GreyscaleSourceImage>>)
         (blackPoint : aval<float>)
         (whitePoint : aval<float>)
         (applyTransferFunction : aval<bool>)
@@ -106,7 +65,7 @@ module Image =
             ||> AVal.map2 (fun w h -> V2i(w, h))   
 
         Sg.fullScreenQuad
-        |> CoreSg.texture "GreyRawTexture" (createRawGreyscaleTexture sourcePath)
+        |> CoreSg.texture "GreyRawTexture" (createRawGreyscaleTexture source)
         |> CoreSg.texture "GreyColormapTexture" (createGreyscaleColormapTexture colorMap)
         |> CoreSg.uniform "GreyMin" greyMin
         |> CoreSg.uniform "GreyMax" greyMax
@@ -116,60 +75,7 @@ module Image =
             do! DefaultSurfaces.trafo
             do! GreyscaleShaders.greyscale
         }
-            
-    let createStretchedGreyscaleTexture
-        (sourcePath : aval<Option<string>>)
-        (blackPoint : aval<float>)
-        (whitePoint : aval<float>)
-        (applyColormap : aval<bool>)
-        (colormap : aval<ColorMap>)
-        : aval<ITexture> =
 
-        AVal.custom (fun token ->
-            match sourcePath.GetValue token with
-            | Some path when File.Exists path ->
-                match GreyscaleSource.tryLoad path with
-                | Result.Ok source ->
-                    let output = PixImage<byte>(Col.Format.RGBA, V2i(source.width, source.height))
-                    let mutable pixels = output.GetMatrix<C4b>()
-
-                    // black/white points are 0..255 on the display-normalized image
-                    let black = blackPoint.GetValue token
-                    let white = max (black + 1.0) (whitePoint.GetValue token)
-
-                    let applyColormap = applyColormap.GetValue token
-                    let selectedColorMap = colormap.GetValue token
-
-                    for y in 0 .. source.height - 1 do
-                        for x in 0 .. source.width - 1 do
-                            let grey = 255.0 * float source.values.[y * source.width + x]
-                            let stretched =
-                                255.0 * GreyscaleColor.clamp01 ((grey - black) / (white - black))
-                                |> round
-                                |> byte
-
-                            pixels.[x, y] <-
-                                if applyColormap then
-                                    GreyscaleColor.sampleColorMap
-                                        selectedColorMap
-                                        (float stretched / 255.0)
-                                else
-                                    C4b(stretched, stretched, stretched, 255uy)
-
-                    PixTexture2d(
-                        PixImageMipMap [| output :> PixImage |],
-                        false
-                    ) :> ITexture
-
-                | Result.Error error ->
-                    Log.warn "Could not load greyscale image %s: %s" path error
-                    DefaultTextures.checkerboard.GetValue()
-
-            | _ ->
-                DefaultTextures.checkerboard.GetValue()
-        )
-
-            
     let colorMapDataUrl (colorMap : ColorMap) =
         let fileName = ColorMap.getColorMapFileName colorMap
 
@@ -204,7 +110,7 @@ module Image =
             (List.head >> Pickler.json.UnPickleOfString >> cb)
     
     let view2DAnd3DImageAbsolute
-        (sourceImagePath : aval<Option<string>>)
+        (source : aval<Option<GreyscaleSourceImage>>)
         (gpuSettings : aval<float * float * bool * float * float * float>)
         (colormap : aval<ColorMap>) 
         (imageWidth : aval<int>)
@@ -212,7 +118,7 @@ module Image =
 
         let instrumentVisualization =
             createGreyscaleScene
-                sourceImagePath
+                source
                 (AVal.map (fun (b, _, _, _, _, _) -> b) gpuSettings)
                 (AVal.map (fun (_, w, _, _, _, _) -> w) gpuSettings)
                 (AVal.map (fun (_, _, applyColormap, _, _, _) -> applyColormap) gpuSettings)
@@ -233,39 +139,4 @@ module Image =
                     
                     ]
                 ]
-        )
-
-    let view (m : AdaptiveImage) =
-        let content = 
-            Html.table [ 
-                Html.row "False Color:" [
-                    
-                    Html.SemUi.dropDown m.colorMap SetColorMap
-                ]
-            ]
-
-        let transferFunctionPreview =
-            Incremental.div
-                AttributeMap.empty
-                (
-                    alist {
-                        let! active = m.useFalseColor
-                        let! colorMap = m.colorMap
-
-                        if active then
-                            yield
-                                img [
-                                    attribute "src" (colorMapDataUrl colorMap)
-                                    style "display: block; width: 100%; height: 28px; margin-top: 10px;"
-                                ]
-                    }
-                )
-
-        require Html.semui (
-            div [] [
-                div [style "position: relative; paddingLeft: 25px; paddingTop: 25px; width: 100%"] [
-                    content
-                    transferFunctionPreview
-                ]
-            ]
         )

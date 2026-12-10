@@ -69,26 +69,10 @@ module TiffBandReader =
                 sampleFormat
                 bitsPerSample
 
-
-    let tryReadTiffBandAsFloat
-        (path : string)
-        (channelIndex : int)
-        : Result<int * int * float[], string> =
-
-        try
-            use tif =
-                Tiff.Open(path, "r")
-
-            if isNull tif then
-                Result.Error (
-                    sprintf "Could not open TIFF file: %s" path
-                )
-
-            elif tif.IsTiled() then
-                Result.Error (
-                    "Per-channel loading currently supports scanline/strip TIFFs, but this TIFF is tiled."
-                )
-
+    let readTiffBandAsFloat (tif : Tiff) (channelIndex : int) : Result<int * int * float[], string> =
+        try 
+            if tif.IsTiled() then  
+                Result.Error "Per-channel loading currently supports scanline/strip TIFFs, but this TIFF is tiled."
             else
                 let width =
                     tif.GetFieldDefaulted(TiffTag.IMAGEWIDTH).[0]
@@ -200,18 +184,18 @@ module TiffBandReader =
         with error ->
             Result.Error error.Message
 
-    /// SAMPLEFORMAT and BITSPERSAMPLE from the TIFF header, without reading pixels.
-    let tryReadTiffSampleInfo (path : string) : Option<int * int> =
-        try
+
+    let tryReadTiffBandAsFloat
+        (path : string)
+        (channelIndex : int)
+        : Result<int * int * float[], string> =
+
+        try 
             use tif = Tiff.Open(path, "r")
-            if isNull tif then
-                None
-            else
-                let sampleFormat = tif.GetFieldDefaulted(TiffTag.SAMPLEFORMAT).[0].ToInt()
-                let bitsPerSample = tif.GetFieldDefaulted(TiffTag.BITSPERSAMPLE).[0].ToInt()
-                Some (sampleFormat, bitsPerSample)
-        with _ ->
-            None
+            if isNull tif then Result.Error (sprintf "Could not open TIFF file %s." path)
+            else readTiffBandAsFloat tif channelIndex
+        with error ->
+            Result.Error error.Message
 
 /// Value ranges for one band.
 /// data*    : full finite range, used for the slider bounds of float data
@@ -310,12 +294,3 @@ module BandValueRange =
                 displayMin = displayMin
                 displayMax = displayMax
             }
-
-    /// Reads one TIFF channel and computes its range.
-    let tryComputeForTiffChannel (path : string) (channelIndex : int) : Option<BandValueRange> =
-        match TiffBandReader.tryReadTiffBandAsFloat path channelIndex with
-        | Result.Ok (_, _, values) ->
-            compute values
-        | Result.Error error ->
-            Log.warn "Could not compute value range for %s channel %d: %s" path channelIndex error
-            None

@@ -39,6 +39,17 @@ module ColorMap =
         | ColorMap.Vanimo -> "vanimo.png"
         | _ -> "magma.png"
 
+/// values in [0,1], row-major; rangeMin/rangeMax are the raw values mapped to 0 and 1.
+[<ReferenceEquality>]
+type GreyscaleSourceImage =
+    {
+        width    : int
+        height   : int
+        values   : float32[]
+        rangeMin : float
+        rangeMax : float
+    }
+
 [<ModelType>]
 type Image =
     {
@@ -53,6 +64,7 @@ type Image =
 
 [<ModelType>]
 type Model = { 
+    source : Option<GreyscaleSourceImage>
     image  : Option<Image>
     sourceImagePath   : Option<string>
     applyTransferFunction : bool
