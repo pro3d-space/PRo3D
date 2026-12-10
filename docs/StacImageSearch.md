@@ -31,8 +31,14 @@ the GIS tab under *Projected Images → Image Search (STAC)*.
    list is sorted by pixel size at the point (finest first) and cut to the best
    **100**. The results are in the section's **Images** fold, whose header says
    *showing x of y* (rows shown of the items the catalog matched).
-   Up to 1000 catalog items are checked per point, newest first (the log says
-   when the catalog matched more; narrow the time range then). Moving the cursor
+   With *Orientation Source* SPICE (or SPICE, aimed at target) every catalog
+   item of the time range is checked (up to 50000), first from its catalog
+   entry alone -- time and instrument, no download, see [Checking before
+   downloading](#checking-before-downloading); only the images that show the
+   point have their sidecars downloaded, at most 1000 per point. With the
+   sidecar methods (MbiBased, MbiAttitudeSpiceRange) the sidecar holds the
+   pointing, so up to 1000 items are downloaded and checked, newest first. The
+   log says when a limit cut the list; narrow the time range then. Moving the cursor
    back and forth on the spot does not restart a running search.
 
    The list has the Image Library's columns, so both read the same. Above each
@@ -199,11 +205,13 @@ make the answer smaller:
 
 Consequences of filtering after download:
 
-- The catalog lists at most 1000 items per point, newest first, *before* PRo3D's
-  own check. Strict phase-angle, resolution or distance filters can leave fewer
-  results than the catalog has; narrowing the Date range brings older ones in.
-- Each listed item's metadata is downloaded once (cached), also when the filters
-  then drop it. With a Distance filter that is every listed item (the catalog no
+- With the sidecar methods the catalog lists at most 1000 items per point, newest
+  first, *before* PRo3D's own check. Strict phase-angle, resolution or distance
+  filters can leave fewer results than the catalog has; narrowing the Date range
+  brings older ones in. With the SPICE methods the filters apply to the images
+  the pre-check keeps, of the whole range.
+- Each checked item's metadata is downloaded once (cached), also when the filters
+  then drop it (with the SPICE methods: each item that shows the point). With a Distance filter that is every listed item (the catalog no
   longer narrows by distance), plus a SPICE call for each sidecar without `TRG_POS`.
 - An item whose metadata could not be downloaded cannot be filtered: it is listed
   red (with the reason) whatever the Phase Angle, Resolution or Distance filter
@@ -279,9 +287,10 @@ point and whose `ssys:targets` include the body. A catalog may not have
 computed footprints yet, e.g. for a newly visited body. When no footprint
 contains the point, the search falls back to the items **without any
 footprint** in the time range that name the body or no target at all, newest
-first, at most 1000. These are checked by their pointing alone; the status line
-says *by pointing*. The first search downloads their sidecars (cached
-afterwards), so a narrow time range makes it much faster. Images whose pointing
+first. These are checked by their pointing alone; the status line says *by
+pointing*. With the SPICE methods that check needs no download (see below);
+with the sidecar methods the first search downloads the sidecars of the newest
+1000 (cached afterwards), so a narrow time range makes it much faster. Images whose pointing
 does not resolve are not listed in red here, only counted in the status line
 with an example reason: nothing says they show the point.
 
@@ -318,11 +327,12 @@ other bodies only, and those naming none but having a footprint (on an unknown
 body), are checked **by their pointing alone**, after the footprint hits and
 the footprint-less ones:
 
-- as for images without footprint, at most the newest 1000 of the time range,
-  sidecars downloaded first (cached afterwards): a narrow Date range is much
-  faster. The 1000 are of *all* items of the range, this body's own included, so
-  in a range full of this body's images few others may be left; the log warns
-  when the range holds more;
+- as for images without footprint: with the SPICE methods every item of the
+  time range is pre-checked without a download; with the sidecar methods at most
+  the newest 1000 of the range, sidecars downloaded first (cached afterwards), so
+  a narrow Date range is much faster. Those 1000 are of *all* items of the range,
+  this body's own included, so in a range full of this body's images few others
+  may be left; the log warns when the range holds more;
 - the check places the camera relative to this body through SPICE. The loaded
   kernel must place the image's target (its sidecar `TARGET`) relative to this
   body at the image's time; an image it cannot place is counted as *no SPICE
@@ -361,6 +371,47 @@ Mars and therefore west-positive with the default kernels.
   the stack from it. Downloaded images never enter the Image Library. Downloaded files stay in the
   download directory until the bin deletes them (or the temp folder is cleaned).
 
+# Checking before downloading
+
+With *Orientation Source* SPICE or SPICE, aimed at target, the camera's whole
+pose comes from the loaded kernels; of the sidecar these methods use only the
+observation time, the instrument and the target -- which the catalog item has
+too (`datetime`, `instruments`, `ssys:targets`). So every listed item is first
+checked from its catalog entry alone: a stand-in sidecar with that time and
+instrument, an image of the instrument's aspect ratio (the field of view decides
+"in the image", not the pixel count), the target of an item of another body.
+Nothing is downloaded for an image that does not show the point, nor for one
+whose time the kernel does not cover (no spacecraft position or attitude): that
+costs a SPICE lookup, not a download. Everything else has its sidecars
+downloaded and checked as before, at most 1000 per point: the images that show
+the point, the footprint hits (listed in red even when they fail), and the ones
+the catalog entry cannot judge -- no time, several instruments, an instrument
+or target name SPICE does not know (the sidecar may spell it otherwise), an
+image of another body without exactly one catalog target. With SPICE, aimed at
+target, the boresight turns to the image's target, so only items whose catalog
+names exactly one target are pre-checked. Range, pixel size, incidence and the
+filters then come from the sidecar.
+
+Why: a catalog may have no footprints for a body (e.g. a newly visited one), so
+every item of the Date range is a candidate. Checking only the newest 1000, with
+a download each, meant that a kernel whose coverage ended before those images
+failed all 1000 -- *no SPICE coverage* -- and older, covered images were never
+looked at.
+
+Listing the time range takes as many catalog pages as it has items (1000 per
+page: a range of 9000 items takes 9 pages). The listing does not
+depend on the picked point, so it is kept for 10 minutes per catalog and Date
+range: the first pick pays for it, the next ones only pre-check. The status line
+shows the progress (*listing 3000/9000 ...*, then *checking pointing
+4000/9000 ...*, then *checking 3/12 ...* for the downloads), and picking another
+point stops the listing -- the footprint query too -- between pages. A listing is
+reused only under the same sign-in. The catalog pages are capped too (by the
+first page's size, at most 50000 items); a cut listing says so in the log.
+The log has the time each took (`[STAC] listed ...`, `[STAC] pre-checked ...`).
+
+The catalog's time is the item's `datetime`, the sidecar's `DATE-OBS`; a catalog
+whose `datetime` is far off the exposure would make the pre-check miss images.
+
 # Testing
 
 No real catalog is needed. `src/Tests/FakeStacCatalog.fs` is a small STAC
@@ -382,6 +433,20 @@ finds them by pointing; open `ProjectionTest.pro3d` from the same folder.
   (`PRO3D_STAC_URL`; for one that asks to sign in also `PRO3D_STAC_USER` and
   `PRO3D_STAC_PASSWORD`, else they skip and say so), the Mars case also the
   HERA kernels (`PRO3D_SPICE_KERNELS`), and skip without them.
+- Expecto, live, `src/Tests/StacProjectionLiveTest.fs`: "why does nothing
+  project?" against the real catalog. For a time window and ten points each on
+  Didymos and Dimorphos (spheres of their mean radius) it runs search, sidecar
+  download, sidecar parse and the pointing check per projection method, and
+  prints counts per instrument and failure reason, with the item times (to tell
+  a kernel's coverage gap from a sidecar problem). Skips without `--stac-live`.
+  Each setting is an argument, else its environment variable, else asked on the
+  console (a script without a console fails instead):
+
+      dotnet run --project src/Tests/Tests.fsproj -- --stac-live --stac-url https://catalog.example/api --stac-user me --stac-kernel C:/spice/kernels/mk/hera_ops.tm --stac-from <YYYY-MM-DD> --stac-until <YYYY-MM-DD> --filter-test-list "STAC live projection"
+
+  (`PRO3D_STAC_URL`, `PRO3D_STAC_USER`, `PRO3D_STAC_PASSWORD`,
+  `PRO3D_STAC_KERNEL`, `PRO3D_STAC_FROM`, `PRO3D_STAC_UNTIL`; prefer the
+  variable for the password, a command line is visible to other processes.)
 - Playwright, `tests-ui/tests/stac-signin.spec.ts`: the fake catalog with a
   password and the test data's scene, from the dialog to the projection, and
   that nothing went to the catalog unsigned after the sign-in. Needs

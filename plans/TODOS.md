@@ -85,3 +85,35 @@ Fix sketch:
 - Recompute pitch against a tangent plane at the camera location
   (`Plane3d(up.Normalized, camera.Location)`), not through origin.
 - Re-enable the overlay rows for small bodies once both are in.
+
+## Sidecars without geometry cannot project
+
+- **Let a sidecar without SUN_POS / EARTPOS / SC_QUAT / TRG_POS parse.** A
+  sidecar that carries DATE-OBS and INSTRUME but none of the position/attitude
+  headers is rejected by `Tiff_Mbi_Json.tryParseMbiValue`
+  (`src/PRo3D.Core/InstrumentMetadata.fs`), so its image fails with "no usable
+  mbi sidecar", in every projection method. Projection Method = Spice needs only the time and the
+  instrument (pose from the kernels), so these images could project.
+  Make the geometry fields optional in `Mbi` (or zero, as already handled for
+  SC_QUAT/TRG_POS by `StacSearch.pointingProblem`), and keep MbiBased /
+  MbiAttitudeSpiceRange reporting what is missing. Check every consumer of
+  `sunPos`/`earthPos` (lighting, sun incidence, filters) for the absent case.
+  Reproduce with `src/Tests/StacProjectionLiveTest.fs` (`--stac-live`): it
+  reports which fields are missing (`mbi json lacks required field(s): ...`).
+
+## Show the loaded kernel's coverage (Image Search, GIS tab)
+
+- The 1000-checks problem itself is fixed (features/stac-live-check): with the
+  SPICE methods every item of the Date range is pre-checked from its catalog
+  entry, without downloads (docs/StacImageSearch.md, "Checking before
+  downloading"). Still open, and failsafe (any error: no coverage shown, nothing
+  narrowed), in a file of its own: read the loaded meta-kernel's coverage of the
+  spacecraft relative to the scene body (SPK) and of its attitude (CK) -- a small
+  managed DAF reader (each SPK/CK segment summary carries body/frame and start/end
+  ET), no native change needed -- and
+  - say it on the status line ("kernel covers until <date>; N images are
+    later") instead of the bare "no SPICE coverage" count,
+  - show it next to the loaded kernel (GIS tab),
+  - intersect the catalog query's time range with it, so the listing does not
+    page through items no check can place (the pre-check rejects them cheaply,
+    but the pages still have to be fetched).

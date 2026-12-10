@@ -88,6 +88,8 @@ let allTests (parameters : TestUtils.TestParameters) : Test =
         // HERA kernels (the ops kernel HeraSpiceTests leaves loaded, so no extra swap)
         // and a STAC catalog in PRO3D_STAC_URL, and self-skips without either
         StacSearchTests.tests()
+        // live catalog + kernel from arguments / environment (or the console): skips without --stac-live
+        StacProjectionLiveTest.tests()
 
         // resolves its fixtures from PRO3D_TEST_DATA / --testdatasource; self-skips
         SbmtImportAlignmentTest.tests parameters
@@ -366,7 +368,10 @@ let main args =
 
     // --skip-hera is consumed by HeraSpiceTests via the process command line;
     // strip it so Expecto doesn't reject it as an unknown argument.
-    let config = parseArgs (args |> Array.filter (fun a -> a <> "--skip-hera"))
+    let config = parseArgs (args |> StacProjectionLiveTest.withoutOwnArgs |> Array.filter (fun a -> a <> "--skip-hera"))
+
+    // read here, before Expecto rejects the options as unknown
+    if args |> Array.contains StacProjectionLiveTest.flag then StacProjectionLiveTest.configure args
 
     let parameters : TestUtils.TestParameters = { testDataSource = config.testDataSource }
 

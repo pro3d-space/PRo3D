@@ -131,7 +131,7 @@ module ProjectedImageListApp =
             | Disconnect ->
                 let status =
                     match s.status with
-                    | StacSearchStatus.Searching | StacSearchStatus.Checking _ -> StacSearchStatus.Idle
+                    | StacSearchStatus.Searching | StacSearchStatus.Preparing _ | StacSearchStatus.Checking _ -> StacSearchStatus.Idle
                     | other -> other
                 // the results go too: their downloads would need the sign-in just dropped
                 { m with stacSearch = { s with connection = Disconnected; status = status; candidates = IndexList.empty; query = None; addWhenFetched = HashSet.empty; selectWhenFetched = None } }
@@ -180,6 +180,8 @@ module ProjectedImageListApp =
                 { m with stacSearch = { s with query = Some q; status = StacSearchStatus.Searching; otherTargetsListed = 0 } }
             // the Query* answers of a search that is no longer the current one are
             // dropped: a newer point is being searched already
+            | QueryProgress (n, phase, progress, total) when s.query |> Option.exists (fun q -> q.seq = n) ->
+                { m with stacSearch = { s with status = StacSearchStatus.Preparing (phase, progress, total) } }
             | QueryListed (n, candidates, matched, listing, others) when s.query |> Option.exists (fun q -> q.seq = n) ->
                 { m with stacSearch = { s with status = StacSearchStatus.Checking (matched, 0, listing); candidates = IndexList.ofArray candidates
                                                otherTargetsListed = others } }
@@ -219,7 +221,7 @@ module ProjectedImageListApp =
                 | Result.Error e ->
                     { m with stacSearch = { s with status = StacSearchStatus.Failed e; candidates = IndexList.empty } }
                     |> keepStacHoverValid
-            | QueryListed _ | QueryChecked _ | QueryFinished _ ->
+            | QueryProgress _ | QueryListed _ | QueryChecked _ | QueryFinished _ ->
                 m
             // + : on the stack (and selected), not into the library. Already downloaded
             // (a hover preview): at once, no download.
@@ -1235,7 +1237,10 @@ module ProjectedImageListApp =
                 }))
             /// the status line: a few words, and the whole story for its tooltip
             let status =
-                (s.query, s.status, s.otherTargetsListed) |||> AVal.map3 (fun query status others ->
+                // with a SPICE method only the candidates the pre-check kept are
+                // checked, far fewer than `matched` (StacSearch.run)
+                let othersAndToCheck = AVal.map2 (fun o c -> o, c) s.otherTargetsListed (AList.count s.candidates)
+                (s.query, s.status, othersAndToCheck) |||> AVal.map3 (fun query status (others, toCheck) ->
                     let at =
                         query |> Option.map (fun q -> sprintf "%.4f°E %.4f°N (%s)" q.lon q.lat q.body)
                     // the short line's optional parts
@@ -1267,12 +1272,18 @@ module ProjectedImageListApp =
                     match status, at with
                     | StacSearchStatus.Searching, Some at ->
                         "searching ...", sprintf "searching at %s ..." at
+                    | StacSearchStatus.Preparing (Listing, n, total), Some at ->
+                        sprintf "listing %d/%d ..." n total,
+                        sprintf "listing the catalog's images of the time range for %s: %d of %d (once per catalog and time range) ..." at n total
+                    | StacSearchStatus.Preparing (Prechecking, n, total), Some at ->
+                        sprintf "checking pointing %d/%d ..." n total,
+                        sprintf "checking which of %d image(s) show %s, from their catalog entries (no download): %d done ..." total at n
                     | StacSearchStatus.Checking (matched, n, ByFootprint), Some at ->
-                        sprintf "checking %d/%d ..." n matched,
-                        sprintf "checking %d of %d footprint(s)%s at %s ..." n (matched - others) ofOthers at
+                        sprintf "checking %d/%d ..." n toCheck,
+                        sprintf "checking %d of %d image(s) that may show %s, of %d footprint(s)%s ..." n toCheck at (matched - others) ofOthers
                     | StacSearchStatus.Checking (matched, n, WithoutFootprint), Some at ->
-                        sprintf "checking %d/%d by pointing ..." n matched,
-                        sprintf "no footprint at %s -- checking the pointing of %d of %d image(s) without footprint%s ..." at n (matched - others) ofOthers
+                        sprintf "checking %d/%d by pointing ..." n toCheck,
+                        sprintf "no footprint at %s -- checking the pointing of %d of %d image(s) that may show it, of %d without footprint%s ..." at n toCheck (matched - others) ofOthers
                     | StacSearchStatus.Found (matched, kept, ByFootprint, dropped), Some at ->
                         sprintf "%d images%s" kept
                             (tags ([ dropped.unresolvedListed > 0, sprintf "%d red" dropped.unresolvedListed ]

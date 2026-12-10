@@ -140,8 +140,9 @@ module InstrumentObservation =
     /// Build the instrument's camera for this observation, in the body-fixed `referenceFrame`
     /// of `body` (the body the OPC's coordinates are relative to).
     ///
-    /// Warnings of the resolved projector (e.g. a TARGET SPICE cannot place) are logged.
-    let projectorCameraWith (instruments : InstrumentProjection.Instruments) (nearFar : Option<float * float>)
+    /// Warnings of the resolved projector (e.g. a TARGET SPICE cannot place) are
+    /// logged when `logWarnings` (not for checks of thousands of images at once).
+    let projectorCameraLogged (logWarnings : bool) (instruments : InstrumentProjection.Instruments) (nearFar : Option<float * float>)
                         (referenceFrame : string) (body : string)
                         (projectionMethod : PRo3D.ImageMapping.ProjectionMethod)
                         (img : ResolvedImage) : Result<ProjectorCamera, string> =
@@ -151,7 +152,8 @@ module InstrumentObservation =
             Result.Error (sprintf "%s at %s (frame %s): %s"
                               img.spiceName (img.mbi.obs_date.ToString("o")) referenceFrame e)
         | Ok p ->
-            for w in p.warnings do Log.warn "[projection] %s" w
+            if logWarnings then
+                for w in p.warnings do Log.warn "[projection] %s" w
             Ok {
                 view = p.view
                 proj = p.proj
@@ -161,6 +163,10 @@ module InstrumentObservation =
                 far = p.far
                 target = p.target
             }
+
+    /// projectorCameraLogged, warnings logged.
+    let projectorCameraWith instruments nearFar referenceFrame body projectionMethod img =
+        projectorCameraLogged true instruments nearFar referenceFrame body projectionMethod img
 
     /// projectorCameraWith at the kernels' instrument values (the tools).
     let projectorCamera (nearFar : Option<float * float>) (referenceFrame : string) (body : string)
