@@ -1,6 +1,7 @@
 namespace Aardvark.Opc
 
 open System
+open System.Globalization
 open Aardvark.Base
 open Aardvark.Rendering
 open Aardvark.UI
@@ -12,7 +13,7 @@ open System.IO
 open Aardvark.Opc.Model
 
 module App =
-    
+
     let initial : Model = {
         image = None;
         sourceImagePath = None;
@@ -23,14 +24,22 @@ module App =
         blackPoint = { Numeric.init with min = 0.0; max = 254.0; step = 1.0; value = 0.0 }
         whitePoint = { Numeric.init with min = 0.0; max = 255.0; step = 1.0; value = 255.0 }
         applyTransferFunction = false
-        source = None   
+        source = None
     }
 
-    let update (m : Model) (msg : Action) : Model = 
+    let update (m : Model) (msg : Action) : Model =
         match msg with
         | SetColorMap cmap -> { m with colormap = cmap }
-        | SetBlackPoint action -> { m with blackPoint = Numeric.update m.blackPoint action }
-        | SetWhitePoint action -> { m with whitePoint = Numeric.update m.whitePoint action }
+
+        // keep black < white so the two handles can never cross
+        | SetBlackPoint action ->
+            let bp = Numeric.update m.blackPoint action
+            { m with blackPoint = { bp with value = clamp 0.0 (m.whitePoint.value - 1.0) bp.value } }
+
+        | SetWhitePoint action ->
+            let wp = Numeric.update m.whitePoint action
+            { m with whitePoint = { wp with value = clamp (m.blackPoint.value + 1.0) 255.0 wp.value } }
+
         | ToggleTransferFunction ->
             { m with applyTransferFunction = not m.applyTransferFunction }
         | LoadImage path ->
@@ -62,6 +71,26 @@ module App =
         | SetViewportSize size -> { m with viewportSize = size }
         | Nop -> m
 
+    // ------------------------------------------------------------------
+    // Range slider with two handles.
+    // Two <input type=range> lie exactly on top of each other. Their tracks
+    // ignore the mouse (pointer-events: none), only their (invisible) thumbs
+    // catch it. The visible track, the highlighted range and the two knobs
+    // are plain divs positioned from the model.
+    // Thumb width = 14px  ->  everything is inset by 7px on both sides.
+    //
+    // Pseudo-element rules (::-webkit-slider-thumb) can't be inline styles,
+    // so this small sheet is injected into <head> once via onBoot.
+    // ------------------------------------------------------------------
+    let private levelsCss =
+        ".levels-range{-webkit-appearance:none;appearance:none;background:transparent;pointer-events:none;outline:none;}" +
+        ".levels-range::-webkit-slider-runnable-track{-webkit-appearance:none;height:14px;background:transparent;border:none;}" +
+        ".levels-range::-webkit-slider-thumb{-webkit-appearance:none;width:14px;height:14px;background:transparent;border:none;cursor:ew-resize;pointer-events:auto;}"
+
+    let private injectLevelsCss =
+        "if(!document.getElementById('levels-css')){var s=document.createElement('style');s.id='levels-css';s.textContent='" +
+        levelsCss + "';document.head.appendChild(s);}"
+
     let view
         (m : AdaptiveModel)
         (
@@ -72,9 +101,9 @@ module App =
                 aval<int> ->                      // imageHeight
                 DomNode<Action>
         ) =
-            
-        let greyscaleSource = m.source 
-               
+
+        let greyscaleSource = m.source
+
         let rawHistogram =
             greyscaleSource |> AVal.map (fun s ->
                 match s with
@@ -87,19 +116,18 @@ module App =
                 | None -> Array.zeroCreate<int> 4096
             )
 
-        let greyscaleCounts =
-            (rawHistogram, m.blackPoint.value, m.whitePoint.value)
-            |||> AVal.map3 (fun h black white ->
-                let white = max (black + 1.0) white
+        // Histogram of the INPUT grey values (0..255). Like Photoshop's Levels,
+        // it does not change when the black/white points move; only the handles do.
+        let inputCounts =
+            rawHistogram |> AVal.map (fun h ->
                 let counts = Array.zeroCreate<int> 256
                 for i in 0 .. h.Length - 1 do
-                    let grey = 255.0 * float i / 4095.0
-                    let b = int (round (255.0 * GreyscaleColor.clamp01 ((grey - black) / (white - black))))
+                    let b = min 255 (i * 256 / h.Length)
                     counts.[b] <- counts.[b] + h.[i]
                 counts)
 
         let histogramPath : aval<string> =
-            greyscaleCounts |> AVal.map (fun c ->
+            inputCounts |> AVal.map (fun c ->
                 let maxC = float (max 1 (Array.max c))
                 let sb = Text.StringBuilder "M0,100"
                 for i in 0 .. 255 do
@@ -107,8 +135,97 @@ module App =
                     sb.Append(sprintf " L%d,%.1f L%d,%.1f" i y (i + 1) y) |> ignore
                 sb.Append(" L256,100 Z").ToString())
 
-        let greyscaleHistogramView =
-            // only "d" is adaptive; fill etc. are constant
+        let levelsHistogramView =
+            let black = m.blackPoint.value
+            let white = m.whitePoint.value
+ 
+            let inv (f : float) = f.ToString(CultureInfo.InvariantCulture)
+ 
+            // CSS position of value v: thumb centre travels from 7px to (100% - 7px)
+            let posOf (v : float) = sprintf "calc(7px + (100%% - 14px) * %s)" (inv (v / 255.0))
+ 
+            // highlighted part of the track between the two handles
+            let rangeFill =
+                Incremental.div
+                    (AttributeMap.ofAMap (amap {
+                        let! b = black
+                        let! w = white
+                        yield style (
+                            sprintf "position: absolute; height: 0px; border-radius: 2px; left: %s; width: calc((100%% - 14px) * %s);"
+                                (posOf b) (inv ((w - b) / 255.0)))
+                    }))
+                    AList.empty
+ 
+            // visible round knob
+            //let knob (v : aval<float>) =
+            //    Incremental.div
+            //        (AttributeMap.ofAMap (amap {
+            //            let! v = v
+            //            yield style (
+            //                sprintf "position: absolute; top: 0; bottom: 4px;width: 14px; height: 14px; border-radius: 50%%; border: 2px solid #fff; box-sizing: border-box; transform: translateX(-50%%); pointer-events: none; left: %s;"
+            //                    (posOf v))
+            //        }))
+            //        AList.empty
+
+            // visible triangle knob (points up at the track)
+            let knob (color : string) (outline : string) (v : aval<float>) =
+                Incremental.div
+                    (AttributeMap.ofAMap (amap {
+                        let! v = v
+                        yield style (
+                            sprintf "position: absolute; top: 0; bottom: 4px; width: 0; height: 0; border-left: 7px solid transparent; border-right: 7px solid transparent; border-bottom: 12px solid %s; filter: drop-shadow(0 0 1px %s); transform: translateX(-50%%); pointer-events: none; left: %s;"
+                                color outline (posOf v))
+                    }))
+                    AList.empty
+ 
+            // invisible input that does the dragging
+                        // invisible input that does the dragging
+            let rangeInput (v : aval<float>) (zIndex : aval<int>) (toMsg : float -> Action) =
+                let syncValue =
+                    "var e = document.getElementById('__ID__');" +
+                    "var sync = function() { e.min = 0; e.max = 255; e.value = e.getAttribute('value'); };" +
+                    "sync();" +
+                    "new MutationObserver(sync).observe(e, { attributes: true, attributeFilter: ['value'] });"
+
+                onBoot syncValue (
+                    Incremental.input
+                        (AttributeMap.ofAMap (amap {
+                            yield clazz "levels-range"
+                            yield attribute "type" "range"
+                            yield attribute "min" "0"
+                            yield attribute "max" "255"
+                            yield attribute "step" "1"
+                            yield onEvent "oninput" ["event.target.value"] (fun args ->
+                                match args with
+                                | s :: _ ->
+                                    match Double.TryParse(s.Trim('"'), NumberStyles.Float, CultureInfo.InvariantCulture) with
+                                    | true, f -> toMsg f
+                                    | _ -> Nop
+                                | [] -> Nop)
+                            let! z = zIndex
+                            yield style (sprintf "position: absolute; left: 0; top: 0; width: 100%%; height: 14px; margin: 0; padding: 0; z-index: %d;" z)
+                            let! value = v
+                            yield attribute "value" (string (int (round value)))
+                        }))
+                )
+ 
+            // When both handles sit on top of each other, the one that can still
+            // move apart must be on top: in the right half that's the black one.
+            let blackZ = black |> AVal.map (fun b -> if b > 127.0 then 3 else 1)
+            let mid = AVal.map2 (fun b w -> (b + w) / 2.0) black white
+ 
+            // darken the clipped ranges (below black / above white)
+            let shade (xw : aval<float * float>) =
+                Incremental.Svg.rect
+                    (AttributeMap.ofAMap (amap {
+                        yield attribute "y" "0"
+                        yield attribute "height" "100"
+                        yield attribute "fill" "rgba(0,0,0,0.45)"
+                        let! (x, w) = xw
+                        yield attribute "x" (x.ToString(CultureInfo.InvariantCulture))
+                        yield attribute "width" ((max 0.0 w).ToString(CultureInfo.InvariantCulture))
+                    }))
+ 
             let pathAttributes =
                 AttributeMap.ofAMap (
                     amap {
@@ -116,24 +233,41 @@ module App =
                         let! d = histogramPath
                         yield attribute "d" d
                     })
-
-            div [] [
-                text "Pixels"
-
-                Svg.svg [
-                    attribute "viewBox" "0 0 256 100"
-                    attribute "preserveAspectRatio" "none"
-                    style "display: block; width: 100%; height: 120px; border-left: 1px solid #aaa; border-bottom: 1px solid #aaa;"
-                ] [
-                    Incremental.Svg.path pathAttributes
+ 
+            onBoot injectLevelsCss (div [style "position: relative; user-select: none;"] [
+                text "Input levels"
+ 
+                div [style "margin: 0 7px;"] [
+                    Svg.svg [
+                        attribute "viewBox" "0 0 256 100"
+                        attribute "preserveAspectRatio" "none"
+                        style "display: block; width: 100%; height: 120px; border-left: 1px solid #aaa; border-bottom: 1px solid #aaa;"
+                    ] [
+                        Incremental.Svg.path pathAttributes
+                        shade (black |> AVal.map (fun b -> 0.0, b))
+                        shade (white |> AVal.map (fun w -> w + 1.0, 255.0 - w))
+                    ]
+                ]
+ 
+                // one slider, two handles
+                div [style "position: relative; height: 4px;"] [
+                    rangeFill
+                    knob "#b2d902" "#000" black
+                    knob "#888"    "#000" mid    
+                    knob "#b2d902" "#000" white
+                    rangeInput black blackZ (fun v -> SetBlackPoint (Numeric.SetValue v))
+                    rangeInput white (AVal.constant 2) (fun v -> SetWhitePoint (Numeric.SetValue v))
                 ]
 
-                div [ style "display: flex; justify-content: space-between;" ] [
-                    text "0 (black)"
-                    text "Grey value"
-                    text "255 (white)"
+                // black -> white ramp
+                div [style "margin: 2px 7px 4px 7px; height: 6px; background: linear-gradient(to right, #000, #fff);"] []
+               
+ 
+                div [style "padding-top: 10px; display: flex; justify-content: space-between; align-items: center;"] [
+                    Numeric.view' [NumericInputType.InputBox] m.blackPoint |> UI.map SetBlackPoint
+                    Numeric.view' [NumericInputType.InputBox] m.whitePoint |> UI.map SetWhitePoint
                 ]
-            ]
+            ])
 
         let jsImportDialog =
             "top.aardvark.dialog.showOpenDialog({title: 'Select image', filters: [{name: 'Images', extensions: ['mbi', 'json', 'tif', 'tiff', 'nc', 'png', 'jpg', 'jpeg', 'webp']}], properties: ['openFile']}).then(result => {if (!result.canceled && result.filePaths && result.filePaths.length > 0) {aardvark.processEvent('__ID__', 'onchoose', result.filePaths);}}).catch(error => {console.error('Could not open image dialog:', error);});"
@@ -144,7 +278,7 @@ module App =
                 let white = m.whitePoint.value.GetValue token
                 let useColormap = m.applyTransferFunction.GetValue token
                 black, white, useColormap, 0.0, 0.0, 0.0)
-      
+
         let accordionHist text' icon active styling content' =
             let title = if active then "title active inverted" else "title inverted"
             let content = if active then "content active" else "content"
@@ -154,9 +288,9 @@ module App =
                         div [clazz "ui inverted accordion fluid"] [
                             div [clazz title; style "background-color: #282828"] [
                                     i [clazz ("dropdown icon")] []
-                                    text text'                                
+                                    text text'
                                     div [style "float:right"] [i [clazz (icon + " icon")] []]
-                                
+
                             ]
                             div [clazz content;  style "overflow-y : auto; "] (
                                 [
@@ -166,8 +300,8 @@ module App =
                 ]
             )
 
-        let content = 
-            div [style "overlow-y: auto; max-height: calc(100vh - 20vh);"] [
+        let content =
+            div [style "overflow-y: auto; max-height: calc(100vh - 20vh);"] [
 
                 div [clazz "ui inverted list"] [
                     div [clazz "item"; style "border-bottom: solid 1px black; padding: 5px; display: flex; justify-content: space-between; align-items: center;"] [
@@ -181,31 +315,17 @@ module App =
                     ]
                 ]
 
+                // histogram + black/white handles (replaces the two sliders)
                 accordionHist
-                    "Grey-value histogram"
+                    "Levels"
                     "chart bar"
-                    false
+                    true
                     [clazz "item"; style "margin-top: 10px;"]
-                    [greyscaleHistogramView]
+                    [levelsHistogramView]
 
-                accordionHist "Edit" "sliders horizontal" false [clazz "item"; style "margin-top: 10px;"] [
+                accordionHist "Transfer function" "sliders horizontal" false [clazz "item"; style "margin-top: 10px;"] [
                     div [] [
                         Html.table [
-                                
-                            Html.row "Black point:" [
-                                Numeric.view'
-                                    [NumericInputType.InputBox]
-                                    m.blackPoint
-                                |> UI.map SetBlackPoint
-                            ]
-
-                            Html.row "White point:" [
-                                Numeric.view'
-                                    [NumericInputType.InputBox]
-                                    m.whitePoint
-                                |> UI.map SetWhitePoint
-                            ]
-
                             Html.row "Apply transfer function:" [
                                 Incremental.div AttributeMap.empty (
                                     alist {
@@ -227,7 +347,6 @@ module App =
                                 Html.SemUi.dropDown
                                     m.colormap
                                     SetColorMap
-                                   
                             ]
                         ]
 
@@ -252,21 +371,21 @@ module App =
                 ]
 
             ]
-        
+
         let accordion text' icon active styling content' =
                 let title = if active then "title active inverted" else "title inverted"
                 let content = if active then "content active" else "content"
-                                    
+
                 onBoot "$('#__ID__').accordion();" (
                     div [styling] [
                         div [clazz "ui inverted accordion fluid"] [
                             div [clazz title; style "background-color: #282828"] [
                                     i [clazz ("dropdown icon")] []
-                                    text text'                                
+                                    text text'
                                     div [style "float:right"] [i [clazz (icon + " icon")] []]
-                                
+
                             ]
-                            div [clazz content;  style "overflow-y : auto; "] content' 
+                            div [clazz content;  style "overflow-y : auto; "] content'
                         ]
                     ]
                 )
@@ -286,12 +405,12 @@ module App =
                 ]
             ])
 
-    let viewFull (m : AdaptiveModel) = 
+    let viewFull (m : AdaptiveModel) =
         Log.warn "viewFull called"
         let showImage source gpuSettings width height =
                     Image.view2DAnd3DImageAbsolute source gpuSettings m.colormap m.imageWidth m.imageHeight
-        view m showImage 
-        
+        view m showImage
+
     let app
         : App<Model, AdaptiveModel, Action> =
         {
@@ -299,5 +418,5 @@ module App =
             update = update
             unpersist = Unpersist.instance
             threads = fun _ -> ThreadPool.empty
-            view = viewFull 
+            view = viewFull
         }
