@@ -790,6 +790,7 @@ let private online =
                 let report = function
                     | StacSearch.Listed (candidates, _, _, _) -> listedCount.Value <- candidates.Length
                     | StacSearch.Checked _ -> checkedCount.Value <- checkedCount.Value + 1
+                    | StacSearch.Preparing _ -> ()
                 let stale () = checkedCount.Value >= 1
                 match (StacSearch.run catalog 100 (scene (onSphere lon lat)) stale report).Result with
                 | Result.Ok finished ->
@@ -1255,7 +1256,151 @@ let private downloadDirectory =
         }
     ]
 
+// ---- the pre-check (SPICE methods check from the catalog entry, see StacSearch.run) ----
+
+let private catalogItem (time : DateTime) (instrument : string) (targets : Option<array<string>>) : StacSearch.Item =
+    { id = "pre-1"; collection = "c"; title = "t"; time = time; instrument = instrument
+      assets = { mbi = "https://example.org/a.mbi.json"; image = "https://example.org/a.tif"; imageMetadata = None; overview = None }
+      hasFootprint = false; targets = targets }
+
+let private sphereScene (method : ProjectionMethod) : StacSearch.Scene =
+    { instruments = Map.empty; frame = "DIDYMOS_FIXED"; body = "DIDYMOS"; projectionMethod = method
+      point = V3d(390.0, 0.0, 0.0); normal = Some V3d.IOO }
+
+let private precheck =
+    testList "STAC search pre-check" [
+        test "a stand-in sidecar from the catalog entry: time, instrument, and the target only for other targets" {
+            let t = DateTime(2026, 11, 2, 0, 0, 0, DateTimeKind.Utc)
+            match StacSearch.catalogMbi false (catalogItem t "AFC1" (Some [| "dimorphos" |])) with
+            | Some mbi ->
+                Expect.equal mbi.obs_date t "the item's datetime"
+                Expect.equal mbi.instrument "AFC1" "the item's instrument"
+                Expect.isNone mbi.target "an item of the scene body leaves the target to the scene"
+            | None -> failtest "a usable item"
+            match StacSearch.catalogMbi true (catalogItem t "AFC1" (Some [| "dimorphos" |])) with
+            | Some mbi -> Expect.equal mbi.target (Some "dimorphos") "an item of another target names it"
+            | None -> failtest "a usable item"
+            Expect.isNone (StacSearch.catalogMbi false (catalogItem DateTime.MinValue "AFC1" None)) "no time: the sidecar decides"
+            Expect.isNone (StacSearch.catalogMbi false (catalogItem t "" None)) "no instrument"
+            Expect.isNone (StacSearch.catalogMbi false (catalogItem t "AFC1, HSH" None)) "not exactly one instrument"
+        }
+
+        test "only the SPICE methods are pre-checked" {
+            let item = catalogItem (DateTime(2026, 11, 2, 0, 0, 0, DateTimeKind.Utc)) "AFC1" None
+            for m in [ ProjectionMethod.MbiBased; ProjectionMethod.MbiAttitudeSpiceRange ] do
+                Expect.isNone (StacSearch.precheck false (sphereScene m) item) (sprintf "%A needs the sidecar" m)
+            Expect.isTrue (StacSearch.isSpicePose ProjectionMethod.Spice && StacSearch.isSpicePose ProjectionMethod.SpiceAimed) "both SPICE methods"
+        }
+
+        test "an other target is judged only when the catalog names exactly one" {
+            let t = DateTime(2026, 11, 2, 0, 0, 0, DateTimeKind.Utc)
+            Expect.isNone (StacSearch.catalogMbi true (catalogItem t "AFC1" None)) "no target: the sidecar's TARGET decides"
+            Expect.isNone (StacSearch.catalogMbi true (catalogItem t "AFC1" (Some [| "didymos"; "dimorphos" |]))) "two targets"
+        }
+
+        test "SpiceAimed is pre-checked only with exactly one catalog target" {
+            let t = DateTime(2026, 11, 2, 0, 0, 0, DateTimeKind.Utc)
+            let aimed = sphereScene ProjectionMethod.SpiceAimed
+            // the boresight turns to the sidecar's TARGET, which the catalog may not tell
+            Expect.isNone (StacSearch.precheck false aimed (catalogItem t "AFC1" None)) "no target"
+            Expect.isNone (StacSearch.precheck false aimed (catalogItem t "AFC1" (Some [| "didymos"; "dimorphos" |]))) "two targets"
+            Expect.isSome (StacSearch.precheck false aimed (catalogItem t "AFC1" (Some [| "didymos" |]))) "one target"
+            Expect.isSome (StacSearch.precheck false (sphereScene ProjectionMethod.Spice) (catalogItem t "AFC1" None)) "Spice does not aim"
+        }
+
+        test "only kernel coverage errors of the pre-check drop an item" {
+            Expect.isTrue (StacSearch.isKernelCoverage "SPICE has no position of HERA relative to DIDYMOS at ...") "spacecraft position"
+            Expect.isTrue (StacSearch.isKernelCoverage "SPICE cannot rotate HERA_AFC-1 to DIDYMOS_FIXED at ...") "attitude"
+            // may be the stand-in's: the sidecar names the target otherwise
+            Expect.isFalse (StacSearch.isKernelCoverage "SPICE cannot place the image's target X relative to DIDYMOS at ...") "target"
+            Expect.isFalse (StacSearch.isKernelCoverage "no SPICE frame known for instrument afc 1") "instrument spelling"
+        }
+
+        test "the stand-in image has the instrument's aspect ratio" {
+            let scene = sphereScene ProjectionMethod.Spice
+            Expect.equal (StacSearch.nominalSize scene "AFC1") (V2i(1000, 1000)) "AFC: square"
+            let hsh = StacSearch.nominalSize scene "HSH"
+            Expect.isLessThan hsh.Y hsh.X "HSH: wider than high"
+            Expect.equal (StacSearch.nominalSize scene "UNKNOWN") (V2i(1000, 1000)) "unknown instrument: square"
+        }
+
+        test "a page asks for at most maxPageSize items" {
+            let body (limit : int) = StacSearch.Json.searchBody { point = None; target = None; from = None; until = None; distanceKm = None; limit = limit }
+            Expect.stringContains (body 100) "\"limit\":100" "a small limit is the page size"
+            Expect.stringContains (body StacSearch.listLimit) (sprintf "\"limit\":%d" StacSearch.maxPageSize) "a large one is paged"
+        }
+
+        // The fake catalog's items are AFC1 frames of 2000-01-01, without footprint:
+        // no kernel places HERA then, so every pointing check fails.
+        test "with a SPICE method, images SPICE cannot place are counted without a download" {
+            withCatalog None (fun server ->
+                let filter : StacSearch.Filter =
+                    { serverUrl = server.ApiUrl; from = None; until = None; bounds = ImageFilter.bounds ImageFilter.initial
+                      incidence = Range1d(0.0, 180.0); otherTargets = false }
+                match (StacSearch.run filter StacSearch.listLimit (sphereScene ProjectionMethod.Spice) (fun () -> false) ignore).Result with
+                | Ok (Some dropped) ->
+                    Expect.equal (dropped.noSpiceCoverage + dropped.count) server.ItemCount "every item counted"
+                | other -> failtestf "expected a finished search, got %A" other
+                let downloads = server.Requests |> Array.filter (fun r -> r.path.StartsWith "/data/")
+                Expect.isEmpty downloads "no sidecar downloaded")
+        }
+
+        test "the time range is listed once, with progress, and reused by the next point" {
+            withCatalog None (fun server ->
+                StacSearch.clearListings ()
+                // a range of its own, so no other test's listing is reused
+                let filter : StacSearch.Filter =
+                    { serverUrl = server.ApiUrl; from = Some (DateTime(1999, 12, 31, 0, 0, 0, DateTimeKind.Utc)); until = None
+                      bounds = ImageFilter.bounds ImageFilter.initial; incidence = Range1d(0.0, 180.0); otherTargets = false }
+                let searches () = server.Requests |> Array.filter (fun r -> r.path = "/api/search") |> Array.length
+                let progress = ResizeArray<StacPreparation * int * int>()
+                let report = function
+                    | StacSearch.Preparing (phase, n, total) -> progress.Add((phase, n, total))
+                    | _ -> ()
+                let run (p : V3d) =
+                    match (StacSearch.run filter StacSearch.listLimit { sphereScene ProjectionMethod.Spice with point = p } (fun () -> false) report).Result with
+                    | Ok (Some _) -> ()
+                    | other -> failtestf "expected a finished search, got %A" other
+                run (V3d(390.0, 0.0, 0.0))
+                let first = searches ()
+                Expect.isTrue (progress |> Seq.exists (fun (phase, n, total) -> phase = Listing && n = server.ItemCount && total = server.ItemCount)) "the listing's progress, to its end"
+                Expect.isTrue (progress |> Seq.exists (fun (phase, _, _) -> phase = Prechecking)) "the pre-check's progress"
+                run (V3d(0.0, 390.0, 0.0))
+                // the footprint query is the point's own; the time range's pages are not asked again
+                Expect.equal (searches () - first) 1 "only the footprint query for the second point")
+        }
+
+        test "a new point stops the listing between pages" {
+            withCatalog None (fun server ->
+                StacSearch.clearListings ()
+                let filter : StacSearch.Filter =
+                    { serverUrl = server.ApiUrl; from = Some (DateTime(1999, 12, 30, 0, 0, 0, DateTimeKind.Utc)); until = None
+                      bounds = ImageFilter.bounds ImageFilter.initial; incidence = Range1d(0.0, 180.0); otherTargets = false }
+                let pages = ref 0
+                let report = function
+                    | StacSearch.Preparing (Listing, _, _) -> pages.Value <- pages.Value + 1
+                    | _ -> ()
+                // stale once the first page of the time range is in
+                match (StacSearch.run filter StacSearch.listLimit (sphereScene ProjectionMethod.Spice) (fun () -> pages.Value >= 1) report).Result with
+                | Ok None -> ()
+                | other -> failtestf "expected an abandoned search, got %A" other
+                Expect.equal pages.Value 1 "no page after the point went stale")
+        }
+
+        test "with an Mbi method, the sidecars are still downloaded" {
+            withCatalog None (fun server ->
+                let filter : StacSearch.Filter =
+                    { serverUrl = server.ApiUrl; from = None; until = None; bounds = ImageFilter.bounds ImageFilter.initial
+                      incidence = Range1d(0.0, 180.0); otherTargets = false }
+                match (StacSearch.run filter StacSearch.checkLimit (sphereScene ProjectionMethod.MbiBased) (fun () -> false) ignore).Result with
+                | Ok (Some _) -> ()
+                | other -> failtestf "expected a finished search, got %A" other
+                let downloads = server.Requests |> Array.filter (fun r -> r.path.StartsWith "/data/")
+                Expect.isNonEmpty downloads "the sidecars, as the attitude is in them")
+        }
+    ]
+
 let tests () =
     // All of it one at a time: the live tests in parallel hit the server at once and time
     // out, and the sign-in tests and the live ones share the session's credentials.
-    testSequenced (testList "STAC image search" [ offline; local; signIn; downloadDirectory; catalogCoverage; online ])
+    testSequenced (testList "STAC image search" [ offline; local; signIn; downloadDirectory; precheck; catalogCoverage; online ])

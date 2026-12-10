@@ -46,6 +46,10 @@ module StacSearch =
             limit  : int
         }
 
+    /// The most items one catalog page is asked for: STAC servers cap their page
+    /// size (often at 1000) and refuse or cut a larger one; `search` pages on.
+    let maxPageSize = 1000
+
     /// The server's hera:target_distance is in astronomical units.
     [<Literal>]
     let kmPerAu = 149597870.7
@@ -310,7 +314,8 @@ module StacSearch =
                 match datetimeInterval q.from q.until with
                 | Some interval -> w.WriteString("datetime", interval)
                 | None -> ()
-                w.WriteNumber("limit", q.limit)
+                // the page size; `search` pages on up to q.limit items
+                w.WriteNumber("limit", min q.limit maxPageSize)
                 // CQL2 conditions, and-ed: the target, and the distance range when set
                 // (in AU, widened by distanceTolerance; listFor does not set it, see Query)
                 let targetClause (target : string) () =
@@ -410,11 +415,21 @@ module StacSearch =
     /// From now on, requests to this catalog's host carry the sign-in. Requests to
     /// any other host (an asset link elsewhere) never do; nor does a redirect, which
     /// HttpClient strips the header from.
+    /// Counts the sign-in changes: a listing kept under one sign-in is not
+    /// reused under another (listingCache), which may see other items.
+    let mutable private signInGeneration = 0
+
     let signIn (serverUrl : string) (header : Headers.AuthenticationHeaderValue) =
         lock credentialsGate (fun () ->
+            signInGeneration <- signInGeneration + 1
             credentials <- originOf serverUrl |> Option.map (fun o -> o, header))
 
-    let signOut () = lock credentialsGate (fun () -> credentials <- None)
+    let signOut () =
+        lock credentialsGate (fun () ->
+            signInGeneration <- signInGeneration + 1
+            credentials <- None)
+
+    let internal currentSignIn () = lock credentialsGate (fun () -> signInGeneration)
 
     /// Credentials only go over https, or to this computer (a local test catalog).
     let allowsCredentials (url : string) =
@@ -512,7 +527,13 @@ module StacSearch =
     /// Search, following the server's next-page links until `q.limit` items: a
     /// server may hand out fewer per page than asked for. The usable items, and how
     /// many the server matched in all.
-    let search (serverUrl : string) (q : Query) : Task<Result<array<Item> * int, string>> =
+    /// `search`, telling `onPage` (items so far, matched) after each page and
+    /// stopping between pages once `isStale` says so. Ok's flag: the listing ran
+    /// to its end -- the last page, the limit or the page cap -- not stopped and not
+    /// cut by an error; only such a listing may be kept for the next search
+    /// (listingCache).
+    let searchWith (onPage : int -> int -> unit) (isStale : unit -> bool) (serverUrl : string) (q : Query)
+                       : Task<Result<array<Item> * int * bool, string>> =
         task {
             if String.IsNullOrWhiteSpace serverUrl then
                 return Result.Error "no STAC server set (GIS tab, or the PRO3D_STAC_URL environment variable)"
@@ -523,30 +544,49 @@ module StacSearch =
                 let mutable error = None
                 let mutable next = Some (url, Some (Json.searchBody q))
                 let mutable pages = 0
-                // a page limit too, against a server whose next link never ends
-                while next.IsSome && error.IsNone && items.Count < q.limit && pages < 50 do
-                    match next with
-                    | Some (pageUrl, body) ->
-                        pages <- pages + 1
-                        match! searchPage pageUrl body with
-                        | Result.Error e -> error <- Some e
-                        | Ok text ->
-                            match Json.parseSearch text with
+                // a page limit too, against a server whose next link never ends; from
+                // the first page's size, as a server may send fewer than asked for
+                let mutable maxPages = 50
+                let mutable stopped = false
+                while next.IsSome && error.IsNone && not stopped && items.Count < q.limit && pages < maxPages do
+                    if pages > 0 && isStale () then stopped <- true
+                    else
+                        match next with
+                        | Some (pageUrl, body) ->
+                            pages <- pages + 1
+                            match! searchPage pageUrl body with
                             | Result.Error e -> error <- Some e
-                            | Ok (page, m) ->
-                                if pages = 1 then matched <- m
-                                items.AddRange page
-                                // not by the page's usable items: a page of meshes only
-                                // is empty here and still has a next page
-                                next <- Json.tryNextPage text
-                    | None -> ()
+                            | Ok text ->
+                                match Json.parseSearch text with
+                                | Result.Error e -> error <- Some e
+                                | Ok (page, m) ->
+                                    if pages = 1 then
+                                        matched <- m
+                                        let perPage = max 1 page.Length
+                                        maxPages <- max 50 ((q.limit + perPage - 1) / perPage + 10)
+                                    items.AddRange page
+                                    onPage items.Count matched
+                                    // not by the page's usable items: a page of meshes only
+                                    // is empty here and still has a next page
+                                    next <- Json.tryNextPage text
+                        | None -> ()
+                if next.IsSome && error.IsNone && not stopped && items.Count < q.limit then
+                    Log.warn "[STAC] paging stopped at the page limit (%d pages, %d items); narrow the time range" pages items.Count
                 match error with
                 | Some e when items.Count = 0 -> return Result.Error e
                 | Some e ->
                     // the pages so far are still worth checking
                     Log.warn "[STAC] paging stopped after %d item(s): %s" items.Count e
-                    return Ok (items.ToArray() |> Array.truncate q.limit, matched)
-                | None -> return Ok (items.ToArray() |> Array.truncate q.limit, matched)
+                    return Ok (items.ToArray() |> Array.truncate q.limit, matched, false)
+                | None -> return Ok (items.ToArray() |> Array.truncate q.limit, matched, not stopped)
+        }
+
+    /// All pages of a search, up to q.limit items, and how many the server matched.
+    let search (serverUrl : string) (q : Query) : Task<Result<array<Item> * int, string>> =
+        task {
+            match! searchWith (fun _ _ -> ()) (fun () -> false) serverUrl q with
+            | Ok (items, matched, _) -> return Ok (items, matched)
+            | Result.Error e -> return Result.Error e
         }
 
     /// The folder the user chose (the Download Directory row; default %TEMP%\PRo3D\stac):
@@ -883,24 +923,22 @@ module StacSearch =
     /// scene body (a warning), which is close enough for a barycentre, but places
     /// the camera of an image of another body wrongly -- for an other-target item
     /// (isOtherTargetFor) the check would then say nothing.
-    let metricsWith (requireTarget : bool) (scene : Scene) (imagePath : string) : Result<Option<StacMetrics>, string> =
-        let metadata = InstrumentMetadata.tryParseMetadataForImagePath imagePath
-        match metadata with
-        | None, _ -> Result.Error "no usable mbi sidecar"
-        | _, None -> Result.Error "no image statistics sidecar (image size unknown)"
-        | Some mbi, Some tif ->
+    /// metricsWith on a sidecar already read -- or on a stand-in for one
+    /// (catalogMbi) -- and the image's size in pixels.
+    let metricsOfLogged (logWarnings : bool) (requireTarget : bool) (scene : Scene) (imagePath : string)
+                  (metadata : InstrumentMetadata.ParsedMetadata) (mbi : InstrumentMetadata.Tiff_Mbi_Json.Mbi) (size : V2i)
+                  : Result<Option<StacMetrics>, string> =
             match InstrumentProjection.instrument2SpiceName mbi.instrument,
                   pointingProblem scene.projectionMethod mbi.sc_quat mbi.targetPos with
             | None, _ -> Result.Error (sprintf "no SPICE frame known for instrument %s" mbi.instrument)
             | Some _, Some problem -> Result.Error problem
             | Some spiceName, None ->
-                let size = V2i(tif.image_width, tif.image_height)
                 let resolved : ResolvedImage =
                     { path = imagePath; metadata = metadata; mbi = mbi; spiceName = spiceName; size = Some size }
                 // the target the projection was asked for (resolveProjectorWith)
                 let wanted = mbi.target |> Option.defaultValue scene.body
                 let sameBody (a : string) (b : string) = String.Equals(a.Trim(), b.Trim(), StringComparison.OrdinalIgnoreCase)
-                match InstrumentObservation.projectorCameraWith scene.instruments None scene.frame scene.body scene.projectionMethod resolved with
+                match InstrumentObservation.projectorCameraLogged logWarnings scene.instruments None scene.frame scene.body scene.projectionMethod resolved with
                 | Result.Error e -> Result.Error e
                 // without TARGET the projection takes the image to be of the scene body,
                 // while the catalog says it is of another: its TRG_POS would be read from
@@ -954,6 +992,89 @@ module StacSearch =
                             pixel             = pixel
                         })
                     | _ -> Ok None
+
+    /// metricsOfLogged, the projector's warnings logged.
+    let metricsOf requireTarget scene imagePath metadata mbi size =
+        metricsOfLogged true requireTarget scene imagePath metadata mbi size
+
+    let metricsWith (requireTarget : bool) (scene : Scene) (imagePath : string) : Result<Option<StacMetrics>, string> =
+        let metadata = InstrumentMetadata.tryParseMetadataForImagePath imagePath
+        match metadata with
+        | None, _ -> Result.Error "no usable mbi sidecar"
+        | _, None -> Result.Error "no image statistics sidecar (image size unknown)"
+        | Some mbi, Some tif -> metricsOf requireTarget scene imagePath metadata mbi (V2i(tif.image_width, tif.image_height))
+
+    /// Projection methods that take the whole pose from SPICE: from the sidecar they
+    /// use only the time, the instrument and the target, which the catalog item
+    /// carries too. Their images can be checked before anything is downloaded.
+    let isSpicePose (m : ProjectionMethod) =
+        m = ProjectionMethod.Spice || m = ProjectionMethod.SpiceAimed
+
+    /// A stand-in sidecar from the catalog item alone, for the methods of
+    /// isSpicePose: time (the item's datetime), instrument and, for an item of
+    /// another target, that target (an item of the scene body leaves it to the
+    /// scene, as a sidecar without TARGET would). The pose fields stay zero: these
+    /// methods do not read them. None when the item names no time or not exactly
+    /// one instrument, or, for another target, not exactly one target: then only
+    /// the sidecar's TARGET can say which.
+    let catalogMbi (otherTarget : bool) (item : Item) : Option<InstrumentMetadata.Tiff_Mbi_Json.Mbi> =
+        let singleTarget = match item.targets with | Some [| t |] -> Some t | _ -> None
+        if item.time = DateTime.MinValue || String.IsNullOrWhiteSpace item.instrument || item.instrument.Contains ","
+           || (otherTarget && singleTarget.IsNone) then None
+        else
+            Some {
+                obs_date   = item.time
+                sunPos     = V3d.Zero
+                earthPos   = V3d.Zero
+                sc_quat    = QuaternionD(0.0, 0.0, 0.0, 0.0)
+                targetPos  = V3d.Zero
+                instrument = item.instrument
+                spiceMk    = None
+                target     = if otherTarget then singleTarget else None
+            }
+
+    /// An image size with the instrument's aspect ratio, for a check before the
+    /// statistics sidecar is there: "is the point in the image" is a test in the
+    /// image's own coordinates, so only the shape matters (and the edge tolerance,
+    /// 4 of 1000 pixels here, stays small).
+    let nominalSize (scene : Scene) (instrument : string) : V2i =
+        let fov =
+            InstrumentProjection.instrument2SpiceName instrument
+            |> Option.bind (fun spiceName ->
+                match Map.tryFind spiceName scene.instruments with
+                | Some setup -> Some setup.fov
+                | None -> Map.tryFind spiceName InstrumentProjection.defaultFovs)
+        match fov with
+        | Some fov when fov.horizontal > 0.0 && fov.vertical > 0.0 ->
+            let half (deg : float) = tan (Conversion.RadiansFromDegrees(deg / 2.0))
+            V2i(1000, max 1 (int (round (1000.0 * half fov.vertical / half fov.horizontal))))
+        | _ -> V2i(1000, 1000)
+
+    /// The pointing check of an item from its catalog entry alone (isSpicePose
+    /// methods), before any download. None when the method needs the sidecar or the
+    /// item lacks what the stand-in needs; then the sidecar decides, as before.
+    /// Exact values (range, pixel size, incidence) come from the check on the
+    /// downloaded sidecar afterwards; this one only decides whether to download.
+    /// SpiceAimed turns the boresight to the target, so its pointing depends on
+    /// the sidecar's TARGET: judged only when the catalog names exactly one target,
+    /// taken as the image's.
+    let precheck (requireTarget : bool) (scene : Scene) (item : Item) : Option<Result<Option<StacMetrics>, string>> =
+        if not (isSpicePose scene.projectionMethod) then None
+        else
+            let aimed = scene.projectionMethod = ProjectionMethod.SpiceAimed
+            let singleTarget = match item.targets with | Some [| t |] -> Some t | _ -> None
+            if aimed && singleTarget.IsNone then None
+            else
+                catalogMbi requireTarget item
+                |> Option.map (fun mbi ->
+                    let mbi =
+                        match singleTarget with
+                        | Some t when aimed && not (String.Equals(t.Trim(), scene.body.Trim(), StringComparison.OrdinalIgnoreCase)) ->
+                            { mbi with target = Some t }
+                        | _ -> mbi
+                    // the path is not read (no sidecar yet); thousands of items each
+                    // logging the projector's warnings would flood the log
+                    metricsOfLogged false requireTarget scene "" (Some mbi, None) mbi (nominalSize scene mbi.instrument))
 
     /// metricsWith for an item listed for the scene body: an image of a target SPICE
     /// cannot place is taken to be of the scene body (see metricsWith).
@@ -1015,10 +1136,13 @@ module StacSearch =
 
     /// How a search is getting on, reported as it goes.
     type Progress =
-        /// the server's answer: every candidate still Checking, how many are checked
-        /// (all of them), whether the footprints found them, and how many of them are
-        /// of other targets (Listing.others, last in the list)
+        /// the server's answer: every candidate still Checking (those the pre-check
+        /// kept), how many items were listed for the point, whether the footprints
+        /// found them, and how many of the listed are of other targets
+        /// (Listing.others, last in the list)
         | Listed  of array<StacCandidate> * matched : int * StacListing * otherTargets : int
+        /// before the checks: the catalog's pages, then the pre-check; progress, total
+        | Preparing of StacPreparation * int * int
         /// one candidate checked; None when the point is not (visibly) in the image.
         /// With the metadata values the image lists show, once the sidecars are there.
         | Checked of itemId : string * Option<StacCheck> * Option<StacImageValues>
@@ -1046,6 +1170,12 @@ module StacSearch =
         // metricsWith: an other target that SPICE cannot place relative to the body
         || error.Contains "SPICE cannot place"
 
+    /// isSpiceCoverage without "cannot place": the kernel misses the spacecraft or
+    /// its attitude at the image's time, whatever the image's target -- the only
+    /// errors of a pre-check that hold for the real image too.
+    let isKernelCoverage (error : string) =
+        error.Contains "SPICE has no position" || error.Contains "SPICE cannot rotate"
+
     /// Said before searching when no kernel is loaded: every check would fail.
     [<Literal>]
     let noSpiceKernel = "no SPICE kernel loaded: checking an image's pointing needs one that covers its time. Load it in the top bar: Load SPICE kernel, next to Reference System"
@@ -1054,9 +1184,15 @@ module StacSearch =
     /// indicator, so a long check shows up there (CLAUDE.md, busy indicator).
     let mutable checkScope : (unit -> unit) -> unit = fun f -> f ()
 
-    /// How many items one search checks at most, newest first. A narrower time
-    /// range gets the older ones in.
+    /// How many items' sidecars one search downloads and checks at most, newest
+    /// first. With a SPICE projection method only the items the pre-check keeps
+    /// count (see `run`); with the Mbi methods every listed one does. A narrower
+    /// time range gets the older ones in.
     let checkLimit = 1000
+
+    /// How many catalog items one search lists at most: the whole time range,
+    /// whose items the pre-check sorts out without downloading (see `run`).
+    let listLimit = 50000
 
     /// How many sidecar downloads run ahead of the checks. A search abandoned for a
     /// newer point leaves at most these behind (they finish into the cache).
@@ -1078,12 +1214,36 @@ module StacSearch =
             listing : StacListing
         }
 
+    /// How long a time range's listing is reused: the catalog may grow, but not
+    /// within the minutes of looking at one area.
+    let listingLifetime = TimeSpan.FromMinutes 10.0
+
+    /// The time range's listing (the query without point and target), per catalog,
+    /// range, limit and sign-in: it does not depend on the picked point, and listing a range
+    /// of thousands of items takes many pages. Only complete listings are kept.
+    let private listingCache =
+        System.Collections.Concurrent.ConcurrentDictionary<string * Option<DateTime> * Option<DateTime> * int * int, DateTime * array<Item> * int>()
+
+    /// Forget every kept listing (e.g. the catalog's content changed, or another
+    /// sign-in may see other items).
+    let clearListings () = listingCache.Clear()
+
+    let private keepListing key (items : array<Item>) (matched : int) =
+        let now = DateTime.UtcNow
+        // each range's listing holds up to listLimit items: drop the expired ones
+        for KeyValue (k, (at, _, _)) in listingCache.ToArray() do
+            if now - at >= listingLifetime then listingCache.TryRemove k |> ignore
+        listingCache.[key] <- (now, items, matched)
+
     /// The server's items for the point: those whose footprint contains it; when
     /// there are none, the ones without any footprint (catalogs that have not
     /// computed footprints yet, e.g. for a newly visited body). With
     /// Filter.otherTargets also the items listed for other bodies
     /// (isOtherTargetFor), checked by pointing after the others.
-    let listFor (filter : Filter) (limit : int) (scene : Scene) : Task<Result<Listing, string>> =
+    /// `onPage` hears the time range's listing come in (items, matched); it stops
+    /// between pages once `isStale` says so.
+    let listForWith (onPage : int -> int -> unit) (isStale : unit -> bool)
+                        (filter : Filter) (limit : int) (scene : Scene) : Task<Result<Listing, string>> =
         task {
             let ll = lonLat scene.point
             // The Distance filter is not sent: a catalog without hera:target_distance on
@@ -1093,19 +1253,29 @@ module StacSearch =
             let q = { point = Some ll; target = Some scene.body; from = filter.from; until = filter.until
                       distanceKm = None; limit = limit }
             let warnMore (matched : int) (listed : int) =
-                if matched > listed then
+                if listed >= limit && matched > listed then
                     Log.warn "[STAC] the catalog matched %d items, only the newest %d are checked; narrow the time range" matched listed
             // the time range alone, without point and target: the footprint-less
             // fallback (such items often name no target either) and the other targets
             // are both in it, so one query serves both
             let everything () =
                 task {
-                    match! search filter.serverUrl { q with point = None; target = None } with
-                    | Result.Error e -> return Result.Error e
-                    | Ok (items, matched) ->
-                        if matched > items.Length then
-                            Log.warn "[STAC] the catalog has %d items in the time range, only the newest %d are looked at for images without footprint or of other targets; narrow the time range" matched items.Length
+                    let key = filter.serverUrl.Trim(), filter.from, filter.until, limit, currentSignIn ()
+                    match listingCache.TryGetValue key with
+                    | true, (at, items, _) when DateTime.UtcNow - at < listingLifetime ->
                         return Ok items
+                    | _ ->
+                        let sw = Diagnostics.Stopwatch.StartNew()
+                        match! searchWith onPage isStale filter.serverUrl { q with point = None; target = None } with
+                        | Result.Error e -> return Result.Error e
+                        | Ok (items, matched, complete) ->
+                            Log.line "[STAC] listed %d of %d items of the time range in %.1f s" items.Length matched sw.Elapsed.TotalSeconds
+                            // cut by the limit (not: items without image or sidecar, e.g.
+                            // meshes, which the listing skips and the count includes)
+                            if items.Length >= limit then
+                                Log.warn "[STAC] the catalog has %d items in the time range, only the newest %d are looked at for images without footprint or of other targets; narrow the time range" matched items.Length
+                            if complete then keepListing key items matched
+                            return Ok items
                 }
             // not those listed already: a server that ignores the target filter would
             // otherwise have an item in both lists, checked and counted twice
@@ -1114,9 +1284,10 @@ module StacSearch =
                 else
                     let ids = System.Collections.Generic.HashSet<string>(listed |> Array.map (fun i -> i.id))
                     all |> Array.filter (fun i -> isOtherTargetFor scene.body i && not (ids.Contains i.id))
-            match! search filter.serverUrl q with
+            match! searchWith onPage isStale filter.serverUrl q with
             | Result.Error e -> return Result.Error e
-            | Ok (items, matched) when items.Length > 0 ->
+            | Ok _ when isStale () -> return Ok { items = [||]; others = [||]; listing = ByFootprint }
+            | Ok (items, matched, _) when items.Length > 0 ->
                 warnMore matched items.Length
                 if not filter.otherTargets then
                     return Ok { items = items; others = [||]; listing = ByFootprint }
@@ -1135,6 +1306,10 @@ module StacSearch =
                     return Ok { items = items; others = othersOf items all; listing = WithoutFootprint }
         }
 
+    /// listForWith without progress, to the end.
+    let listFor (filter : Filter) (limit : int) (scene : Scene) : Task<Result<Listing, string>> =
+        listForWith (fun _ _ -> ()) (fun () -> false) filter limit scene
+
     /// Search one point: ask the server, then check its hits against the images'
     /// own pointing, reporting each step. Ok (Some dropped): all hits checked;
     /// Ok None: abandoned because `isStale` said a newer point is waiting.
@@ -1150,19 +1325,61 @@ module StacSearch =
     let run (filter : Filter) (limit : int) (scene : Scene)
             (isStale : unit -> bool) (report : Progress -> unit) : Task<Result<Option<StacDropped>, string>> =
         task {
-            match! listFor filter limit scene with
+            // a server that does not say how many it matched: the first page's count
+            match! listForWith (fun n total -> report (Preparing (Listing, n, max n total))) isStale filter limit scene with
             | Result.Error e -> return Result.Error e
+            | Ok _ when isStale () -> return Ok None
             | Ok l ->
                 let listing = l.listing
-                let items = Array.append l.items l.others
-                let isOther (i : int) = i >= l.items.Length
-                if isStale () then
+                let listed = Array.append l.items l.others
+                let isOtherListed (i : int) = i >= l.items.Length
+                // footprint hits are listed even when their pointing does not resolve
+                // (in red); the others only when it shows the point
+                let byPointingListed (i : int) = isOtherListed i || listing = WithoutFootprint
+                // Pre-check (isSpicePose methods): every listed item's pointing from its
+                // catalog entry, without a download. Only what it cannot rule out goes
+                // on to the sidecars: the items that see the point, the footprint hits
+                // (their own check says why one fails), and the ones it cannot judge.
+                // An image outside the kernel's coverage costs a SPICE lookup here, not
+                // a download -- so the whole time range can be listed, not only its
+                // newest checkLimit.
+                let predropped = ref StacDropped.none
+                let stale = ref false
+                let keptIdx = ResizeArray<int>()
+                let sw = Diagnostics.Stopwatch.StartNew()
+                checkScope (fun () ->
+                    let mutable j = 0
+                    while not stale.Value && j < listed.Length do
+                        if j % 256 = 0 && isStale () then stale.Value <- true
+                        else
+                            if j % 256 = 0 && isSpicePose scene.projectionMethod then
+                                report (Preparing (Prechecking, j, listed.Length))
+                            // Only what holds for the real image drops it: not in the
+                            // frame, or the kernel misses the spacecraft at its time.
+                            // Any other error may be the stand-in's (an instrument
+                            // spelled differently in the catalog, a target SPICE cannot
+                            // place that the sidecar names otherwise): the sidecar decides.
+                            match precheck (isOtherListed j) scene listed.[j] with
+                            | Some (Ok None) -> ()
+                            | Some (Result.Error e) when byPointingListed j && isKernelCoverage e ->
+                                predropped.Value <- { predropped.Value with noSpiceCoverage = predropped.Value.noSpiceCoverage + 1 }
+                            | _ -> keptIdx.Add j
+                            j <- j + 1)
+                if isSpicePose scene.projectionMethod then
+                    Log.line "[STAC] pre-checked %d items in %.1f s: %d to download" listed.Length sw.Elapsed.TotalSeconds keptIdx.Count
+                if stale.Value || isStale () then
                     return Ok None
                 else
+                    // the downloads are what costs: at most checkLimit, newest first
+                    if keptIdx.Count > checkLimit then
+                        Log.warn "[STAC] %d of %d listed items need their sidecars, only the newest %d are downloaded; narrow the time range" keptIdx.Count listed.Length checkLimit
+                    let keptIdx = Array.init (min keptIdx.Count checkLimit) (fun k -> keptIdx.[k])
+                    let items = keptIdx |> Array.map (fun j -> listed.[j])
+                    let isOther (i : int) = isOtherListed keptIdx.[i]
                     let candidates =
                         items |> Array.mapi (fun i item ->
                             candidateOf (if isOther i then Some (otherTargetLabel item) else None) item StacCheck.Checking)
-                    report (Listed (candidates, items.Length, listing, l.others.Length))
+                    report (Listed (candidates, listed.Length, listing, l.others.Length))
                     // the sidecars of the next `downloadAhead` items download while
                     // the current one is checked
                     let downloads : array<Option<Task<Result<unit, string>>>> = Array.create items.Length None
@@ -1170,7 +1387,7 @@ module StacSearch =
                         if j < items.Length && downloads.[j].IsNone then downloads.[j] <- Some (sidecars items.[j])
                     for j in 0 .. downloadAhead - 1 do start j
                     let mutable abandoned = false
-                    let mutable dropped = StacDropped.none
+                    let mutable dropped = predropped.Value
                     let mutable i = 0
                     while not abandoned && i < items.Length do
                         if isStale () then
@@ -1239,6 +1456,7 @@ module StacSearch =
             let listed = ref ([||], 0, ByFootprint)
             let checks = System.Collections.Generic.Dictionary<string, Option<StacCheck> * Option<StacImageValues>>()
             let report = function
+                | Preparing _ -> ()
                 | Listed (candidates, matched, listing, _) -> listed.Value <- (candidates, matched, listing)
                 | Checked (id, check, values) -> checks.[id] <- (check, values)
             match! run filter limit scene (fun () -> false) report with
@@ -1350,6 +1568,7 @@ module StacSearch =
                                 // a newer point waiting, or a cancel, makes this search stale
                                 let isStale () = lock gate (fun () -> Option.isSome pending || cancelled)
                                 let report = function
+                                    | Preparing (phase, n, total) -> post (QueryProgress (s, phase, n, total))
                                     | Listed (candidates, matched, listing, others) -> post (QueryListed (s, candidates, matched, listing, others))
                                     | Checked (id, check, values) -> post (QueryChecked (s, id, check, values))
                                 match! runSearch filter scene isStale report with
@@ -1368,7 +1587,10 @@ module StacSearch =
                 } :> Task)
 
         new(post : StacSearchMessage -> unit) =
-            Worker(post, (fun filter scene isStale report -> run filter checkLimit scene isStale report), 250)
+            // the whole time range where the pre-check spares the downloads, else
+            // only what is checked
+            Worker(post, (fun filter scene isStale report ->
+                run filter (if isSpicePose scene.projectionMethod then listLimit else checkLimit) scene isStale report), 250)
 
         /// Search this point, unless it is being searched or was the last one searched
         /// to the end (with the same filter), and `force` is not set.

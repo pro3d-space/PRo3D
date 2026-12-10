@@ -320,10 +320,19 @@ type StacDropped =
 module StacDropped =
     let none = { count = 0; reason = None; outsideFilters = 0; outsideIncidence = 0; unresolvedListed = 0; noSpiceCoverage = 0 }
 
+/// What a search does before its checks (StacSearchStatus.Preparing).
+type StacPreparation =
+    | Listing
+    | Prechecking
+
 type StacSearchStatus =
     | Idle
     /// waiting for the server
     | Searching
+    /// before the checks: the catalog's pages coming in (Listing), then every
+    /// listed item's pointing checked from its catalog entry (Prechecking, see
+    /// StacSearch.run); `progress` of `total` so far
+    | Preparing of StacPreparation * progress : int * total : int
     /// the server found `matched` items; `progress` of them are checked so far
     | Checking of matched : int * progress : int * StacListing
     /// `matched` is how many items the server found, `kept` how many survive the
@@ -1151,6 +1160,9 @@ type StacSearchMessage =
     /// messages below carry the search's `seq` and are dropped once a newer
     /// search has started.
     | QueryStarted  of StacQueryPoint
+    /// Progress before the checks: the catalog's pages, then the pre-check
+    /// (StacSearchStatus.Preparing).
+    | QueryProgress of seq : int * StacPreparation * progress : int * total : int
     /// The server's answer, every candidate still Checking, and how many items
     /// it matched.
     | QueryListed   of seq : int * array<StacCandidate> * matched : int * StacListing * otherTargets : int

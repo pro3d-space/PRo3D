@@ -285,7 +285,9 @@ module Tiff_Mbi_Json =
                 let instrument = tryGetFitsHeader "INSTRUME" mbi (function JsonValue.String s -> Some s | _ -> None)
                 let spiceMk = tryExtractSpiceMk mbi
                 let target = tryGetNonEmptyString "TARGET" mbi
-                match tryExtractDateObs fileName mbi, sunPos, earthPos, tryExtractSC_quat mbi, targetPos, instrument  with
+                let date = tryExtractDateObs fileName mbi
+                let quat = tryExtractSC_quat mbi
+                match date, sunPos, earthPos, quat, targetPos, instrument  with
                 | Some d, Some sunPos, Some earthPos, Result.Ok quat, Some targetPos, Some instrument ->
                     {
                         obs_date = d; sunPos = sunPos;
@@ -296,7 +298,17 @@ module Tiff_Mbi_Json =
                         spiceMk = spiceMk
                         target = target
                     } |> Result.Ok
-                | _ -> Result.Error (System.Exception("could not extract a required field (DATE-OBS/DATE, SUN_POS*, EARTPOS*, SC_QUAT*, TRG_POS*, INSTRUME) from mbi json"))
+                | _ ->
+                    // name the missing ones: "a required field" alone sends whoever
+                    // reads the log into the sidecar to find out which
+                    let missing =
+                        [ if date.IsNone then "DATE-OBS/DATE"
+                          if sunPos.IsNone then "SUN_POSX/Y/Z"
+                          if earthPos.IsNone then "EARTPOSX/Y/Z"
+                          if Result.isError quat then "SC_QUAT0..3 or SC_QUATW/X/Y/Z"
+                          if targetPos.IsNone then "TRG_POSX/Y/Z"
+                          if instrument.IsNone then "INSTRUME" ]
+                    Result.Error (System.Exception(sprintf "mbi json lacks required field(s): %s" (String.concat ", " missing)))
             with e ->
                 Result.Error e
         | _ -> Result.Error (System.Exception("could not parse mbi json"))
