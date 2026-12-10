@@ -1,3 +1,10 @@
+## 6.4.13
+Image Search checks every image of the Date range without downloading first, with progress; color legends in one dock.
+
+- Image Search (STAC): **with Orientation Source SPICE, every image of the Date range is checked, not only the newest 1000, and nothing is downloaded for an image that does not show the point** -- the check uses the catalog's time and instrument; only the images that show the point download their sidecars. Before, a kernel whose coverage ended before the newest 1000 images left the list empty ("no SPICE coverage") although older images in the range would have shown the point. The status line shows the progress (listing, checking pointing); the time range's listing is reused for the next points for 10 minutes, and a new pick stops it between pages (#942, docs/StacImageSearch.md#checking-before-downloading)
+- Projected images / Image Search (STAC): **a sidecar that cannot be used now says which fields it lacks** (e.g. `mbi json lacks required field(s): SUN_POSX/Y/Z, TRG_POSX/Y/Z`) instead of listing every required field (docs/StacImageSearch.md)
+- Color legends: **the legends of the main view sit side by side in one dock in the bottom-left corner**, each with a header; a legend can be closed from the view (× in its header) and neighbouring legends swapped (⇄), the order is saved with the scene; new legend for the surface color map (Ramp with a secondary texture) (#846, docs/ColorLegends.md)
+
 ## 6.4.12
 Supporting profiles are grouped with their polyline or ellipse; new per-point Lineaments export preset.
 
