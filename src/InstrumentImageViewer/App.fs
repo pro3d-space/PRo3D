@@ -194,14 +194,14 @@ module App =
                                 
                             Html.row "Black point:" [
                                 Numeric.view'
-                                    [NumericInputType.Slider]
+                                    [NumericInputType.InputBox]
                                     m.blackPoint
                                 |> UI.map SetBlackPoint
                             ]
 
                             Html.row "White point:" [
                                 Numeric.view'
-                                    [NumericInputType.Slider]
+                                    [NumericInputType.InputBox]
                                     m.whitePoint
                                 |> UI.map SetWhitePoint
                             ]
