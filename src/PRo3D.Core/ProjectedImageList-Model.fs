@@ -900,6 +900,21 @@ module ImageFilter =
                 instruments  = HashSet.empty }
         | ToggleExpanded -> { f with expanded = not f.expanded }
 
+/// The tabs of the Projected Images panel, left to right. See docs/ProjectedImagesPanel.md.
+[<RequireQualifiedAccess>]
+type ProjectedImagesTab =
+    /// the selected image's 2D preview and properties; can be shown beside the main view
+    | SelectedImage
+    /// Projection Settings and Instrument Settings
+    | Settings
+    /// Filters, the Image Library and the Image Search (STAC)
+    | Images
+    /// the projection stack
+    | ProjectedImages
+
+module ProjectedImagesTab =
+    let all = [ ProjectedImagesTab.SelectedImage; ProjectedImagesTab.Settings; ProjectedImagesTab.Images; ProjectedImagesTab.ProjectedImages ]
+
 [<ModelType>]
 type ProjectedImageListModel =
     {
@@ -978,6 +993,12 @@ type ProjectedImageListModel =
         /// the warning the panel shows under its info bar. Not saved; checked whenever a
         /// kernel is loaded.
         frameKernelWarning   : Option<string>
+        /// The panel's open tab. Not saved.
+        panelTab             : ProjectedImagesTab
+        /// The Selected Image tab's arrow is on: its content is shown in the main view,
+        /// along the edge next to the docked panels, while the Projected Images panel is
+        /// in the window layout -- so it can be looked at next to the other tabs. Not saved.
+        selectedImageDetached : bool
     }
 
 module ProjectedImageListModel =
@@ -1127,6 +1148,8 @@ module ProjectedImageListModel =
         stacSearch = StacSearchModel.initial
         instrumentFovs = InstrumentFov.defaults
         frameKernelWarning = None
+        panelTab = ProjectedImagesTab.Images
+        selectedImageDetached = false
     }
 
     /// The panel of a new or loaded scene: `initial`, with this session's Download
@@ -1225,6 +1248,11 @@ type ProjectedImageListMessage =
     | SelectImage of Guid
     | TogglePreviewExpanded
     | TogglePropertiesExpanded
+    /// Open a tab of the panel.
+    | SetPanelTab of ProjectedImagesTab
+    /// The Selected Image tab's arrow: show its content beside the main view, or back
+    /// in the panel.
+    | ToggleSelectedImageDetached
     | ToggleLibraryExpanded
     | LoadImagesDir of string
     | ImageMessage of Guid * ImageMessage
