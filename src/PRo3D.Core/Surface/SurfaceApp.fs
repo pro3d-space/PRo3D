@@ -143,14 +143,7 @@ module SurfaceUtils =
                             let pos = x.geometry.IndexedAttributes.[DefaultSemantic.Positions] |> unbox<V3f[]>
                         
                             //let indices = x.geometry.IndexArray |> unbox<int[]> potential problem with indices
-                            let t = 
-                                pos                      
-                                |> Seq.map(fun x -> x.ToV3d())
-                                |> Seq.chunkBySize 3
-                                |> Seq.filter(fun x -> x.Length = 3)
-                                |> Seq.map(fun x -> Triangle3d x)
-                                |> Seq.filter(fun x -> (IntersectionController.triangleIsNan x |> not)) |> Seq.toArray
-                                |> TriangleSet
+                            let t = DebugKdTreesX.getTriangleSet3f pos
                                               
                             Log.startTimed "Building kdtrees for %s" (Path.GetFileName surface.importPath |> Path.GetFileName)
                             let tree = 

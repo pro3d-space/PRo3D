@@ -41,6 +41,12 @@ Loaded trees are also dropped so that memory stays bounded; a dropped tree is lo
 
 The tree just loaded is always kept, even if it alone is over the budget. The log says when trees are dropped (`[KdTree] dropped …`).
 
+### What a load costs
+
+Loading a lazy tree reads its `.aakd` file and builds its object set: the triangles of its own leaf patch's positions grid (`patches/<leaf>/<positions>.aara`; the `.aakd` files of all leaves sit together in the root patch's folder, but each reads a different grid). The tree stores triangle numbers into that set, so the triangles must come out in exactly the order the tree was built with: per quad, in row order, `(a, b, c)` and `(c, b, d)`, and two degenerate filler triangles for a quad with a NaN corner (`TriangleSet.ofGrid`, tested against the original pipeline in `TriangleSetTests`).
+
+The log line `loading kd tree: <file> 0.150 s (tree file 0.020 s, triangles 0.130 s)` times the whole load. For a 1032 x 1032 patch of the test data (2.09M triangles) the triangles take about 0.1 s; they used to take 1-2.5 s, mostly in copying them one by one into the `TriangleSet`. The triangles of such a patch take about 150 MB (three `V3d` corners per triangle), which is what the budget above counts.
+
 ## Create KdTrees for an OPC hierarchy.
 
 KdTrees can be constructed:

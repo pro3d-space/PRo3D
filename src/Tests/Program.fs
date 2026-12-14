@@ -52,6 +52,7 @@ let allTests (parameters : TestUtils.TestParameters) : Test =
         ColorLegendDock.Tests.tests()
         SpiceTests.tests()
         TriangleSetTests.tests()
+        SurfacePickingTrafoTests.tests()
         BulkAnnotationRoseTest.tests()
         BulkAnnotationRoseTest.largeTests()
         OutcropTraceAttitudeTest.tests()
