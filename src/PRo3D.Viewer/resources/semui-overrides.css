@@ -733,3 +733,192 @@ div.fullwidth.textcontainer > input {
     background: #23384d;
     border-bottom: 1px solid rgba(120, 170, 220, 0.35);
 }
+
+/* ---------------------------------------------------------------------------
+   Projected Images panel: info bar + tab strip, pinned to the top while the
+   panel scrolls (ProjectedImageListApp.view). Four tabs side by side, each an
+   icon over its label; unlike the dock's own tabs they share the width equally
+   and the open one is marked by an accent bar along its bottom edge.
+   --------------------------------------------------------------------------- */
+.pro3d-pi-header {
+    position: sticky;
+    top: 0;
+    z-index: 10;
+    background: #1b1c1d;
+}
+
+/* the header is the sticky element now; the info bar just sits in it */
+.pro3d-pi-header .pro3d-info-bar {
+    position: static;
+}
+
+.pro3d-pi-tabs {
+    display: flex;
+    gap: 3px;
+    padding: 2px 0 0 0;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.15);
+}
+
+.pro3d-pi-tab {
+    position: relative;
+    flex: 1 1 0;
+    min-width: 0;
+    border-radius: 4px 4px 0 0;
+    background: rgba(255, 255, 255, 0.04);
+    border-bottom: 3px solid transparent;
+    color: rgba(255, 255, 255, 0.6);
+}
+
+.pro3d-pi-tab:hover {
+    background: rgba(255, 255, 255, 0.09);
+    color: rgba(255, 255, 255, 0.85);
+}
+
+.pro3d-pi-tab.active {
+    background: rgba(33, 133, 208, 0.18);
+    border-bottom-color: #2185d0;
+    color: #ffffff;
+}
+
+.pro3d-pi-tab-main {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 3px;
+    padding: 6px 4px 5px 4px;
+    cursor: pointer;
+    user-select: none;
+}
+
+.pro3d-pi-tab-main i.icon {
+    margin: 0;
+    font-size: 1.15em;
+}
+
+.pro3d-pi-tab-label {
+    max-width: 100%;
+    font-size: 0.85em;
+    line-height: 1.15;
+    text-align: center;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* The Selected Image tab's arrow (top left of the tab) and the dock-back arrow in
+   the main view's overlay header: shows that tab beside the main view. Blue while on. */
+.pro3d-pi-detach {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    height: 18px;
+    border-radius: 3px;
+    cursor: pointer;
+    color: rgba(255, 255, 255, 0.7);
+    background: rgba(255, 255, 255, 0.08);
+}
+
+.pro3d-pi-tab .pro3d-pi-detach {
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    z-index: 1;
+}
+
+.pro3d-pi-detach i.icon {
+    margin: 0;
+    font-size: 10px;
+    line-height: 1;
+}
+
+.pro3d-pi-detach:hover {
+    color: #ffffff;
+    background: rgba(255, 255, 255, 0.2);
+}
+
+.pro3d-pi-detach.active {
+    color: #ffffff;
+    background: #2185d0;
+}
+
+.pro3d-pi-pane {
+    padding-top: 2px;
+}
+
+.pro3d-pi-detached-note {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 8px 0;
+    padding: 8px;
+    font-style: italic;
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    border-radius: 4px;
+}
+
+/* ---------------------------------------------------------------------------
+   The Selected Image tab shown in the main view (ViewerGUI, page=render): along
+   the right edge, i.e. next to the docked panels, over the rendering. The tool
+   strip moves to its left while it is open.
+   --------------------------------------------------------------------------- */
+.pro3d-selected-image-dock.open {
+    position: absolute;
+    top: 8px;
+    right: 0;
+    bottom: 8px;
+    width: 380px;
+    max-width: calc(100% - 80px);
+    z-index: 1002;
+    display: flex;
+    pointer-events: auto;
+}
+
+.pro3d-selected-image-dock.open ~ .pro3d-toolstrip {
+    right: calc(min(380px, 100% - 80px) + 12px);
+}
+
+.pro3d-selected-image-overlay {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    min-height: 0;
+    color: white;
+    background: rgba(27, 28, 29, 0.96);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-right: none;
+    border-radius: 6px 0 0 6px;
+    box-shadow: -4px 0 12px rgba(0, 0, 0, 0.45);
+}
+
+.pro3d-selected-image-overlay-header {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+    padding: 6px 8px;
+    border-bottom: 3px solid #2185d0;
+    background: rgba(33, 133, 208, 0.18);
+    border-radius: 6px 0 0 0;
+}
+
+.pro3d-selected-image-overlay-header i.icon {
+    margin: 0;
+}
+
+.pro3d-selected-image-overlay-name {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    opacity: 0.75;
+}
+
+.pro3d-selected-image-overlay-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    padding: 4px 6px;
+}

@@ -776,6 +776,12 @@ module GisApp =
             |> UI.map GisAppAction.ProjectedImageListMessage
         ]
 
+    /// The Projected Images panel's Selected Image tab, shown in the main view while its
+    /// arrow is on (ProjectedImageListApp.selectedImageOverlay).
+    let viewSelectedImageOverlay (m : AdaptiveGisApp) =
+        ProjectedImageListApp.selectedImageOverlay m.projectedImageList ProjectedImageApp.view ProjectedImageApp.view2DRelative
+        |> UI.map GisAppAction.ProjectedImageListMessage
+
     let view (m : AdaptiveGisApp)
              (planet : aval<Planet>)
              (surfaces : AdaptiveSurfaceModel)

@@ -1417,7 +1417,7 @@ module Gui =
             | Interactions.PlaceScaleBar         -> ""
             | Interactions.PlaceSceneObject      -> ""
             | Interactions.PickPivotPoint        -> ""
-            | Interactions.PickStacPoint         -> "Find the catalog images that show a point: click the surface, or hold Ctrl and move over it. The results, time range and sun incidence filter are in the GIS tab under Projected Images -> Image Search (STAC)."
+            | Interactions.PickStacPoint         -> "Find the catalog images that show a point: click the surface, or hold Ctrl and move over it. The results, time range and sun incidence filter are in the Projected Images panel, Images tab, under Image Search (STAC)."
             | _ -> ""
 
         /// Display name of the selected tool, shown as the secondary-toolbar chip. Covers
@@ -2719,6 +2719,31 @@ module Gui =
                                 yield AnnotationMetadataApp.ratingBalloons
                                         (m.annotationMetadata |> AVal.map (fun s -> s.balloon))
                                         m.navigation.camera.view m.frustum
+                                // the Projected Images panel's Selected Image tab, along the
+                                // right edge, while its arrow is on and that panel is in the
+                                // layout. Before the tool strip: `.open ~ .pro3d-toolstrip`
+                                // moves the strip to the panel's left (semui-overrides.css).
+                                let selectedImageShown =
+                                    AVal.map2
+                                        (fun detached (layout : Aardvark.UI.Primitives.Golden.WindowLayout) ->
+                                            detached && List.contains "projectedimages" (LayoutOps.panelIds layout))
+                                        m.scene.gisApp.projectedImageList.selectedImageDetached
+                                        m.layout.current
+                                // built once; mounted only while shown (its 2D preview is a
+                                // render control and the panel's tab unmounts its own copy)
+                                let selectedImageOverlay =
+                                    GisApp.viewSelectedImageOverlay m.scene.gisApp
+                                    |> UI.map GisAppMessage
+                                    |> UI.map ViewerMessage
+                                yield Incremental.div
+                                        (amap {
+                                            let! shown = selectedImageShown
+                                            yield clazz (if shown then "pro3d-selected-image-dock open" else "pro3d-selected-image-dock")
+                                         } |> AttributeMap.ofAMap)
+                                        (alist {
+                                            let! shown = selectedImageShown
+                                            if shown then yield selectedImageOverlay
+                                        })
                                 // navigation + interaction selector, overlaid on the right edge
                                 yield ToolStrip.view m |> UI.map ViewerMessage
                                 // axis gizmo, bottom-left corner: click an axis to look along it

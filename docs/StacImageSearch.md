@@ -6,7 +6,7 @@ server, e.g. a HERA mission catalog. No server is built in: set the
 `PRO3D_STAC_URL` environment variable to the catalog's API root (the URL
 `/search` is appended to), or type it into the *Catalog* field. The tool is
 the **magnifier** (*Image Search*) in the toolbar; settings and results are in
-the GIS tab under *Projected Images → Image Search (STAC)*.
+the *Projected Images* panel, *Images* tab, under *Image Search (STAC)*.
 
 # Workflow
 

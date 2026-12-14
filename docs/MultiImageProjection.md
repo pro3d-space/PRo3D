@@ -47,7 +47,7 @@ HERA/Dimorphos_opc/Dimorphos_DRACO1_DRACO2_Earth/Dimorphos/
 
 ## 2. Import a folder of images
 
-*Projected Images → Image Library → Import Directory* (at the top of the
+*Projected Images → Images tab → Image Library → Import Directory* (at the top of the
 section); the imported folder is shown next to the button (*not set* before the
 first import). Every image of the folder (`.tif/.png/.jpg/.exr`, each with its
 `.mbi.json` sidecar) lands in the **library**, the section's *Images* list. Its
@@ -91,10 +91,18 @@ HERA/Dimorphos_opc/AFC_2027-03-21/
 ![the Projected Images panel: import, stack panel, library](images/multiProjection-gisTab.png)
 
 An italic hint at the top of the panel reminds you that the SPICE kernel matching
-the images must be set. Below the import button the panel folds into four
-sections:
+the images must be set. Below it, four tabs split the panel (left to right; see
+[ProjectedImagesPanel.md](ProjectedImagesPanel.md) for the tabs and for showing
+*Selected Image* beside the main view):
 
-- **Projection Settings** (closed by default) — see the table below.
+- **Selected Image** tab
+- **Settings** tab: *Projection Settings* (see the table below) and *Instrument
+  Settings* ([InstrumentFieldOfView.md](InstrumentFieldOfView.md))
+- **Images** tab: *Filters*, *Image Library* and *Image Search (STAC)*
+- **Projected Images** tab: the projection stack
+
+What they hold:
+
 - **Selected Image** — the image selected in the library, in two sub-sections
   that each fold away with a click on their header: **Preview Image** (its 2D
   preview) and **Properties**, in three sections:
