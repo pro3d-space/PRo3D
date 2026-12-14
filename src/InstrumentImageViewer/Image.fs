@@ -16,7 +16,7 @@ module CoreSg = Aardvark.SceneGraph.SgFSharp.Sg
 
 module Image =
 
-    /// GPU path: normalized [0,1] float32 values, full precision.
+    // GPU path: normalized [0,1] float32 values, full precision.
     let createRawGreyscaleTexture
         (source : aval<Option<GreyscaleSourceImage>>)
         : aval<ITexture> =

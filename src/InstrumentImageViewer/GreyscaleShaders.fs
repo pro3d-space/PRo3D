@@ -32,7 +32,7 @@ module GreyscaleShaders =
         member x.GreyMax : float32 = uniform?GreyMax
         member x.GreyUseColormap : bool = uniform?GreyUseColormap
         member x.GreyscaleImageSize : V2i = uniform?GreyscaleImageSize
-        member x.ViewportSize : V2i = uniform?ViewportSize
+        member x.ViewportSize : V2i = uniform?ViewportSize        
 
     let greyscale (v : Vertex) =
         fragment {

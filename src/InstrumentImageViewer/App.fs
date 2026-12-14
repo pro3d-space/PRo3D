@@ -108,12 +108,12 @@ module App =
             greyscaleSource |> AVal.map (fun s ->
                 match s with
                 | Some source ->
-                    let h = Array.zeroCreate<int> 4096
+                    let h = Array.zeroCreate<int> 256
                     for v in source.values do
-                        let i = int (v * 4095.0f + 0.5f)
+                        let i = int (v * 255.0f + 0.5f)
                         h.[i] <- h.[i] + 1
                     h
-                | None -> Array.zeroCreate<int> 4096
+                | None -> Array.zeroCreate<int> 256 
             )
 
         // Histogram of the INPUT grey values (0..255). Like Photoshop's Levels,
@@ -126,13 +126,18 @@ module App =
                     counts.[b] <- counts.[b] + h.[i]
                 counts)
 
+        // SVG path of the histogram (viewBox 0..256 x 0..100).
+        // The y-scale comes from the bins 1..254 only, so a big spike of pure
+        // black (bin 0) or pure white (bin 255) pixels does not squash the rest.
+        // Those two bars are cut off at the top (y is clamped to 0).
         let histogramPath : aval<string> =
             inputCounts |> AVal.map (fun c ->
-                let maxC = float (max 1 (Array.max c))
+                let innerMax = Array.max c.[1 .. 254]
+                let maxC = float (if innerMax > 0 then innerMax else max 1 (Array.max c))
                 let sb = Text.StringBuilder "M0,100"
                 for i in 0 .. 255 do
-                    let y = 100.0 - 100.0 * float c.[i] / maxC
-                    sb.Append(sprintf " L%d,%.1f L%d,%.1f" i y (i + 1) y) |> ignore
+                    let y = max 0.0 (100.0 - 100.0 * float c.[i] / maxC)
+                    sb.Append(String.Format(CultureInfo.InvariantCulture, " L{0},{1:0.0} L{2},{1:0.0}", i, y, i + 1)) |> ignore
                 sb.Append(" L256,100 Z").ToString())
 
         let levelsHistogramView =
@@ -225,7 +230,7 @@ module App =
                         yield attribute "x" (x.ToString(CultureInfo.InvariantCulture))
                         yield attribute "width" ((max 0.0 w).ToString(CultureInfo.InvariantCulture))
                     }))
- 
+
             let pathAttributes =
                 AttributeMap.ofAMap (
                     amap {
@@ -233,15 +238,15 @@ module App =
                         let! d = histogramPath
                         yield attribute "d" d
                     })
- 
+
             onBoot injectLevelsCss (div [style "position: relative; user-select: none;"] [
                 text "Input levels"
- 
+
                 div [style "margin: 0 7px;"] [
                     Svg.svg [
                         attribute "viewBox" "0 0 256 100"
                         attribute "preserveAspectRatio" "none"
-                        style "display: block; width: 100%; height: 120px; border-left: 1px solid #aaa; border-bottom: 1px solid #aaa;"
+                        style "display: block; width: 100%; height: 120px; overflow: hidden; border-left: 1px solid #aaa; border-bottom: 1px solid #aaa;"
                     ] [
                         Incremental.Svg.path pathAttributes
                         shade (black |> AVal.map (fun b -> 0.0, b))
