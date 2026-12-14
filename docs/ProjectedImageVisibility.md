@@ -16,8 +16,10 @@ other buttons of the row (↑ / ↓, drag, ✕, fly-to, selecting by the name) w
 - **First in Stack**: the topmost *visible* image is projected.
 - **Selected**: the selected image is projected even when it is hidden in the stack: you
   picked it explicitly.
-- Hovering a hidden row does not project it and does not fade the other layers (its
-  footprint is still shown).
+- Hovering a hidden row does not project it, in any mode, and does not fade the other
+  layers (its footprint outline and frustum are still shown).
+- An annotation drawn now records only the visible stack images as the images it was
+  drawn on (its *projected images* provenance), and none while all projections are hidden.
 - Removing a hidden image from the stack forgets that it was hidden: added again, it is
   shown.
 
@@ -28,10 +30,11 @@ like `projectedImagesStack`). Older releases ignore the key and project every st
 
 The eye at the right of the *Projection Stack* header switches **every projection** off:
 nothing is projected, in every projection mode, hover previews included, as with an
-*Image Opacity* of 0, but the opacity you set is kept. The header then says *all hidden*.
+*Image Opacity* of 0, but the opacity you set is kept. A hovered row still shows its
+footprint outline and frustum, so you can see where an image would land. The header then says *all hidden*.
 Click the eye again to show them.
 
-**P** in the 3D view does the same and says on screen which way it switched
+**P** in the 3D view (without Ctrl) does the same and says on screen which way it switched
 ([KeyboardShortcuts.md](KeyboardShortcuts.md)).
 
 This switch is **not saved**: an opened scene always shows its projections.

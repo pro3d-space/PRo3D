@@ -407,6 +407,9 @@ let tests () =
                 let m = { ProjectedImageListApp.update m (ToggleHiddenInStack a.id) with hoveredImage = Some a.id }
                 Expect.equal (eff m) [b.id] "still hidden"
                 Expect.isNone (ProjectedImageListModel.stackFocus m) "no focus on a hidden layer"
+                // the one-image modes show a hovered row alone: not a hidden one
+                Expect.equal (eff { m with projectionMode = ProjectionStackMode.FirstInStack }) [b.id] "FirstInStack: the top visible image"
+                Expect.equal (eff { m with projectionMode = ProjectionStackMode.Selected }) [c.id] "Selected: the selected image"
             }
 
             test "FirstInStack shows the topmost visible image; Selected ignores per-image hiding" {

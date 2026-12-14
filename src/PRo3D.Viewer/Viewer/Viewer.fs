@@ -2463,7 +2463,7 @@ module ViewerApp =
                     m
                 // P: every image projection off / on, like the Projection Stack header's
                 // eye icon (docs/ProjectedImageVisibility.md)
-                | Aardvark.Application.Keys.P ->
+                | Aardvark.Application.Keys.P when not m.ctrlFlag ->
                     let gis = m.scene.gisApp
                     let list =
                         PRo3D.ImageMapping.ProjectedImageListApp.update

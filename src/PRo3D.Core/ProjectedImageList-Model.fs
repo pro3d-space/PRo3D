@@ -1071,7 +1071,8 @@ module ProjectedImageListModel =
         let solo (fallback : Option<Guid>) =
             let shown =
                 match m.stackDrag, m.hoveredImage with
-                | None, Some h -> Some h
+                // a hidden stack row stays hidden while hovered, in every mode
+                | None, Some h when not (isHidden h m) -> Some h
                 | _ -> fallback
             match shown with
             | Some id -> IndexList.single id
@@ -1139,13 +1140,20 @@ module ProjectedImageListModel =
     /// (matched like restoreStack: exactly, else case-insensitively). Names that are
     /// not on the stack are ignored; pendingHidden is consumed.
     let restoreHidden (names : list<string>) (m : ProjectedImageListModel) : ProjectedImageListModel =
-        let wanted = names |> List.map fileKey |> HashSet.ofList
-        let hidden =
+        let onStack =
             m.stack
             |> IndexList.toList
-            |> List.choose (fun id ->
-                tryFind id m |> Option.bind (fun i ->
-                    if HashSet.contains (fileKey i.texture) wanted then Some id else None))
+            |> List.choose (fun id -> tryFind id m |> Option.map (fun i -> i, id))
+        let exact =
+            onStack |> List.map (fun (i, id) -> System.IO.Path.GetFileName i.texture, id) |> HashMap.ofList
+        let byKey =
+            onStack |> List.map (fun (i, id) -> fileKey i.texture, id) |> HashMap.ofList
+        let hidden =
+            names
+            |> List.choose (fun name ->
+                match HashMap.tryFind name exact with
+                | Some id -> Some id
+                | None -> HashMap.tryFind (fileKey name) byKey)
             |> HashSet.ofList
         { m with hiddenInStack = hidden; pendingHidden = [] }
 
