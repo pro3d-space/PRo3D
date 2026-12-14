@@ -26,7 +26,7 @@ Test needs to be done manually, by importing multilayer opcs:
 
     ![](./images/layers4_1.png)
     * perform blending, choose a color map and check wether two layers can be visualizated properly
-    * for a multi-channel EXR layer (e.g. Normal or Gravity), switch the primary texture's *Channel* between X, Y and Z: the surface changes; do the same for the secondary texture with the Ramp transfer function ([Texture Channels](../TextureChannels.md))
+    * for a multi-channel EXR layer (e.g. Normal or Gravity), switch *Primary Texture Channel* between X, Y and Z: the surface changes; do the same with *Secondary Texture Channel* and the Ramp transfer function. For a single-channel or DDS/TIFF layer (e.g. the albedo texture) the drop-down is greyed out ([Texture Channels](../TextureChannels.md))
 
     ![](./images/layers5.png)
  - [ ] Save the scene

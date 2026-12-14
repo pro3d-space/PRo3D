@@ -44,6 +44,110 @@ module TextureChannel =
         | None, _ ->
             None
 
+    /// Number of channels an OpenEXR stream declares in its header (the `channels`
+    /// attribute, type `chlist`). Reads the header only, not the pixels. None when the
+    /// stream is not an EXR file or the header is truncated or malformed.
+    let tryReadExrChannelCount (stream : System.IO.Stream) : Option<int> =
+        let exrMagic = 20000630
+        try
+            use r = new System.IO.BinaryReader(stream, System.Text.Encoding.ASCII, true)
+            // header strings are null-terminated, at most 255 characters ("long names" flag)
+            let readName () =
+                let sb = System.Text.StringBuilder()
+                let mutable b = r.ReadByte()
+                while b <> 0uy && sb.Length <= 255 do
+                    sb.Append(char b) |> ignore
+                    b <- r.ReadByte()
+                if b <> 0uy then None else Some (sb.ToString())
+            // chlist: per channel name\0, pixel type (int), pLinear (byte), 3 reserved
+            // bytes, x/y sampling (2 ints) = name + 17 bytes; the list ends with a \0
+            let countChannels (data : byte[]) =
+                let mutable i = 0
+                let mutable n = 0
+                while i < data.Length && data.[i] <> 0uy do
+                    while i < data.Length && data.[i] <> 0uy do
+                        i <- i + 1
+                    i <- i + 17
+                    n <- n + 1
+                if i < data.Length then Some n else None
+            if r.ReadInt32() <> exrMagic then None
+            else
+                r.ReadInt32() |> ignore // version and flags
+                let rec attributes () =
+                    match readName () with
+                    | None | Some "" -> None // malformed, or the end of the header without channels
+                    | Some name ->
+                        match readName () with
+                        | None -> None
+                        | Some typ ->
+                            let size = r.ReadInt32()
+                            if size < 0 then None
+                            elif name = "channels" && typ = "chlist" then
+                                let data = r.ReadBytes size
+                                if data.Length < size then None else countChannels data
+                            else
+                                let skipped = r.ReadBytes size
+                                if skipped.Length < size then None else attributes ()
+                attributes ()
+        with
+        | :? System.IO.EndOfStreamException -> None
+        | :? System.IO.IOException -> None
+
+    /// The entry of a patch's texture list the OPC loader uses for a layer index
+    /// (`TextureReference.LegacyId`): patch.xml lists each texture followed by its
+    /// weights, so `textureCount / 2` layers, and the loader wraps the index around them
+    /// (Aardvark.GeoSpatial.Opc TextureLoading.textureIdToTexture).
+    let loaderLayerSlot (textureCount : int) (layerIndex : int) =
+        layerIndex % (max 1 (textureCount / 2))
+
+    /// How many channels the file of `layer` holds in the OPC at `opcDir`, looked up in
+    /// one patch the way the loader resolves it. Some n for EXR, Some 1 for DDS/TIFF
+    /// (loaded whole, no channel to choose), None when it cannot be determined.
+    let private probeChannelCount (opcDir : string) (layerIndex : int) : Option<int> =
+        try
+            let opcPaths = OpcPaths opcDir
+            let patchesDir = opcPaths.Patches_DirAbsPath
+            if not (System.IO.Directory.Exists patchesDir) then None
+            else
+                System.IO.Directory.EnumerateDirectories patchesDir
+                |> Seq.tryFind (fun d -> System.IO.File.Exists(System.IO.Path.Combine(d, "patch.xml")))
+                |> Option.bind (fun patchDir ->
+                    let info = PatchFileInfo.load opcPaths (System.IO.Path.GetFileName patchDir)
+                    let slot = loaderLayerSlot (List.length info.Textures) layerIndex
+                    match Aardvark.GeoSpatial.Opc.TexturePaths.tryGetLayer info.Textures slot with
+                    | Some texture, _ ->
+                        let path = Aardvark.GeoSpatial.Opc.TexturePaths.extractTexturePath opcPaths texture
+                        if not (System.IO.File.Exists path) then None
+                        elif System.IO.Path.GetExtension(path).ToLowerInvariant() = ".exr" then
+                            use stream = System.IO.File.OpenRead path
+                            tryReadExrChannelCount stream
+                        else
+                            Some 1
+                    | None, _ -> None
+                )
+        with e ->
+            Log.warn "[TextureChannel] could not determine the channels of layer %d in %s: %s" layerIndex opcDir e.Message
+            None
+
+    let private channelCountCache =
+        System.Collections.Concurrent.ConcurrentDictionary<struct (string * int), Option<int>>()
+
+    /// Channel count of a surface's texture layer, from the first of the surface's OPCs
+    /// that answers. Cached per OPC directory and layer: the probe opens one patch.xml and
+    /// reads one EXR header, once.
+    let channelCount (opcDirs : list<string>) (layer : TextureLayer) : Option<int> =
+        opcDirs |> List.tryPick (fun dir ->
+            channelCountCache.GetOrAdd(struct (dir, layer.index), fun struct (d, i) -> probeChannelCount d i)
+        )
+
+    /// Whether choosing a channel can change what is shown. False only when the layer is
+    /// known to have a single channel, or to be a DDS/TIFF image the loader reads whole;
+    /// unknown stays selectable, so a failed probe never locks the control.
+    let isSelectable (channelCount : Option<int>) =
+        match channelCount with
+        | Some n -> n > 1
+        | None -> true
+
 module SurfaceProperties =
 
     [<Literal>]
@@ -249,15 +353,25 @@ module SurfaceProperties =
                     |> UI.wrapToolTip DataPosition.Bottom
                         "Off draws the surface in plain grey, shaded only by the lighting (sun lighting if on, else a light at the camera) - to compare geometry without the texture."
                 ]
+                // Probes the layer's file once per OPC and layer (TextureChannel.channelCount caches).
+                let channelSelectable (texture : aval<Option<TextureLayer>>) =
+                    (model.opcPaths, texture) ||> AVal.map2 (fun opcDirs texture ->
+                        match texture with
+                        | Some layer -> TextureChannel.channelCount opcDirs layer |> TextureChannel.isSelectable
+                        | None -> false
+                    )
+
                 yield Html.row "Primary Texture:"   [UI.dropDown'' model.textureLayers model.primaryTexture  (fun x -> SetPrimaryTexture x) (fun x -> x.label)]
-                yield Html.row "Channel:" [
-                    UI.dropDown''
+                yield Html.row "Primary Texture Channel:" [
+                    UI.dropDownWithEmptyTextEnabled
+                        (channelSelectable model.primaryTexture)
                         (AList.ofList TextureChannel.channels)
                         (model.primaryTextureLayer |> AVal.map (Option.defaultValue 0 >> Some))
                         SetPrimaryTextureChannel
                         TextureChannel.label
+                        "-None-"
                     |> UI.wrapToolTip DataPosition.Bottom
-                        "Which channel of a multi-channel (EXR) texture layer to show: X = channel 0, Y = 1, Z = 2. RGB images (DDS/TIFF) ignore it."
+                        "Which channel of a multi-channel (EXR) texture layer to show: X = channel 0, Y = 1, Z = 2. Greyed out while no texture is chosen, or when the layer has a single channel or is an RGB image (DDS/TIFF), where there is nothing to choose."
                 ]
                 
                 let tfToName (tf : ColorMaps.TF) =
@@ -267,14 +381,16 @@ module SurfaceProperties =
                 
                 yield Html.row "Transfer Function"    [ div [] [UI.dropDown'' (AList.ofList [ramp; passthrough]) (model.transferFunction |> AVal.map (fun tf -> Some (tfToName tf.tf))) SetTransferFunctionMode (fun a -> a)]]
                 yield Html.row "Secondary Texture:"   [UI.dropDown'' model.textureLayers model.secondaryTexture (fun x -> SetSecondaryTexture x) (fun x -> x.label)]
-                yield Html.row "Channel:" [
-                    UI.dropDown''
+                yield Html.row "Secondary Texture Channel:" [
+                    UI.dropDownWithEmptyTextEnabled
+                        (channelSelectable model.secondaryTexture)
                         (AList.ofList TextureChannel.channels)
                         (model.secondaryTextureLayer |> AVal.map (Option.defaultValue 0 >> Some))
                         SetSecondaryTextureChannel
                         TextureChannel.label
+                        "-None-"
                     |> UI.wrapToolTip DataPosition.Bottom
-                        "Which channel of a multi-channel (EXR) texture layer to show: X = channel 0, Y = 1, Z = 2. RGB images (DDS/TIFF) ignore it."
+                        "Which channel of a multi-channel (EXR) texture layer to show: X = channel 0, Y = 1, Z = 2. Greyed out while no texture is chosen, or when the layer has a single channel or is an RGB image (DDS/TIFF), where there is nothing to choose."
                 ]
                 
                 let! tf = model.transferFunction

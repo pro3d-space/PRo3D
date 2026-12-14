@@ -95,7 +95,75 @@ let private textureChannelTests =
         |> Json.parse
         |> Json.deserialize
 
+    /// A minimal OpenEXR header: magic, version, a `compression` attribute, then the
+    /// `channels` chlist with the given names, then the end-of-header null byte.
+    let exrHeader (channelNames : list<string>) =
+        use ms = new System.IO.MemoryStream()
+        use w = new System.IO.BinaryWriter(ms)
+        let cstr (s : string) = w.Write(System.Text.Encoding.ASCII.GetBytes s); w.Write 0uy
+        w.Write 20000630                // magic
+        w.Write 2                       // version 2, single part, scanlines
+        cstr "compression"; cstr "compression"; w.Write 1; w.Write 0uy
+        let chlist =
+            use c = new System.IO.MemoryStream()
+            use cw = new System.IO.BinaryWriter(c)
+            for n in channelNames do
+                cw.Write(System.Text.Encoding.ASCII.GetBytes n); cw.Write 0uy
+                cw.Write 2              // pixel type FLOAT
+                cw.Write [| 0uy; 0uy; 0uy; 0uy |] // pLinear + 3 reserved
+                cw.Write 1; cw.Write 1  // x/y sampling
+            cw.Write 0uy                // end of the channel list
+            cw.Flush()
+            c.ToArray()
+        cstr "channels"; cstr "chlist"; w.Write chlist.Length; w.Write chlist
+        w.Write 0uy                     // end of header
+        w.Flush()
+        ms.ToArray()
+
+    let channelsOf (bytes : byte[]) =
+        use s = new System.IO.MemoryStream(bytes)
+        TextureChannel.tryReadExrChannelCount s
+
     testList "Texture channels" [
+
+        test "TC-13.2 the EXR header of a three-channel layer reports three channels" {
+            Expect.equal (channelsOf (exrHeader [ "X"; "Y"; "Z" ])) (Some 3) "X, Y, Z"
+        }
+
+        test "TC-13.2 the EXR header of a single-channel layer reports one channel" {
+            Expect.equal (channelsOf (exrHeader [ "Y" ])) (Some 1) "one channel"
+        }
+
+        test "TC-13.2 a file that is not an EXR reports no channel count" {
+            Expect.isNone (channelsOf (Array.init 64 byte)) "wrong magic number"
+            Expect.isNone (channelsOf [||]) "empty file"
+        }
+
+        test "TC-13.2 a truncated EXR header reports no channel count" {
+            let full = exrHeader [ "X"; "Y"; "Z" ]
+            Expect.isNone (channelsOf full.[.. full.Length - 30]) "header cut inside the channel list"
+        }
+
+        test "TC-13.2 the channel drop-down is greyed out only for single-channel layers" {
+            Expect.isTrue  (TextureChannel.isSelectable (Some 3)) "three channels: selectable"
+            Expect.isTrue  (TextureChannel.isSelectable (Some 2)) "two channels: selectable"
+            Expect.isFalse (TextureChannel.isSelectable (Some 1)) "single channel or DDS/TIFF: greyed out"
+            Expect.isTrue  (TextureChannel.isSelectable None) "unknown: stays selectable"
+        }
+
+        test "TC-13.2 layer indices map onto patch textures the way the loader does" {
+            // patch.xml lists texture + weights per layer: 6 entries = 3 layers
+            Expect.equal (TextureChannel.loaderLayerSlot 6 0) 0 "layer 0"
+            Expect.equal (TextureChannel.loaderLayerSlot 6 2) 2 "layer 2"
+            Expect.equal (TextureChannel.loaderLayerSlot 6 4) 1 "an index past the layers wraps around"
+            Expect.equal (TextureChannel.loaderLayerSlot 0 5) 0 "no textures: slot 0, no division by zero"
+        }
+
+        test "TC-13.2 the channel count of a layer in a missing OPC is unknown" {
+            let missing = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "pro3d-no-such-opc-" + string (System.Guid.NewGuid()))
+            Expect.isNone (TextureChannel.channelCount [ missing ] layer) "no OPC, no count"
+            Expect.isTrue (TextureChannel.channelCount [ missing ] layer |> TextureChannel.isSelectable) "so the drop-down stays usable"
+        }
 
         test "TC-13.2 a new surface has no channel selected for either texture" {
             let s = makeSurface "s"

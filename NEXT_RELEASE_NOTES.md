@@ -15,4 +15,4 @@ release folds them into `PRODUCT_RELEASE_NOTES.md`.
 
 ## Pending
 
-- Surfaces: **a Channel drop-down (X / Y / Z) below the Primary and the Secondary Texture** in the surface properties chooses which channel of a multi-channel (EXR) layer is shown, e.g. a normal or gravity vector, instead of always the first; saved with the scene (docs/TextureChannels.md)
+- Surfaces: **Primary Texture Channel and Secondary Texture Channel (X / Y / Z)** in the surface properties choose which channel of a multi-channel (EXR) layer is shown, e.g. of a normal or gravity vector, instead of always the first; greyed out for single-channel and DDS/TIFF layers, saved with the scene (docs/TextureChannels.md)

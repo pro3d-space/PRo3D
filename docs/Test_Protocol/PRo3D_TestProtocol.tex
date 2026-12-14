@@ -1698,7 +1698,8 @@
 			\item Select a different layer from the \menu{Scalars} drop-down (e.g., an elevation or accuracy layer).
 			\item Locate the \menu{Multitexturing} controls in the surface properties.
 			\item Adjust the opacity or blending slider.
-			\item Choose a multi-channel EXR layer (e.g., Normal or Gravity) as \menu{Primary Texture} and switch its \menu{Channel} between X, Y and Z; repeat for the \menu{Secondary Texture}.
+			\item Choose a multi-channel EXR layer (e.g., Normal or Gravity) as \menu{Primary Texture} and switch \menu{Primary Texture Channel} between X, Y and Z; repeat with \menu{Secondary Texture} and \menu{Secondary Texture Channel}.
+			\item Choose a single-channel layer or the albedo texture.
 		\end{enumerate} \\
 		\midrule
 		\textbf{Expected Result} &
@@ -1706,7 +1707,8 @@
 			\item The selected scalar/attribute layer is applied as a false-color map on the surface.
 			\item A color legend appears on the left side of the 3D view.
 			\item Adjusting the blending slider changes how much the additional layer overlays the base texture.
-			\item Each channel of a multi-channel layer shows a different image; a single-channel layer looks the same for X, Y and Z.
+			\item Each channel of a multi-channel layer shows a different image.
+			\item For a single-channel or DDS/TIFF layer, the channel drop-down is greyed out.
 		\end{itemize} \\
 		\midrule
 		\textbf{Result} & \checkbox~Pass \quad \checkbox~Fail \\

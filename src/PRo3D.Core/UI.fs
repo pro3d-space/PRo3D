@@ -61,7 +61,10 @@ module UI =
             td [ clazz "right aligned" ] content
         ]
 
-    let dropDownWithEmptyText
+    /// `dropDownWithEmptyText` that is greyed out and does not react while `enabled` is
+    /// false (the select's `disabled` attribute); it still shows the current selection.
+    let dropDownWithEmptyTextEnabled
+                   (enabled : aval<bool>)
                    (values : alist<'a>)(selected : aval<Option<'a>>)
                    (change : Option<'a> -> 'msg) (f : 'a ->string) 
                    (emptyText : string) =
@@ -86,13 +89,26 @@ module UI =
                     
             onEvent "onchange" ["event.target.selectedIndex"] (fun x -> x |> List.head |> Int32.Parse |> cb)
 
-        Incremental.select (AttributeMap.ofList [ortisOnChange; style "color:black"]) 
+        let selectAttributes =
+            AttributeMap.ofListCond [
+                always ortisOnChange
+                always (style "color:black")
+                onlyWhen (enabled |> AVal.map not) (attribute "disabled" "disabled")
+            ]
+
+        Incremental.select selectAttributes
             (
                 alist {
                     yield Incremental.option (attributes emptyText) (AList.ofList [text emptyText])
                     yield! values |> AList.mapi(fun i x -> Incremental.option (attributes (f x)) (AList.ofList [text (f x)]))
                 }
             )
+
+    let dropDownWithEmptyText
+                   (values : alist<'a>)(selected : aval<Option<'a>>)
+                   (change : Option<'a> -> 'msg) (f : 'a ->string) 
+                   (emptyText : string) =
+        dropDownWithEmptyTextEnabled (AVal.constant true) values selected change f emptyText
 
     let dropDown'' (values : alist<'a>)(selected : aval<Option<'a>>)
                    (change : Option<'a> -> 'msg) (f : 'a ->string)  =
