@@ -1,3 +1,8 @@
+## 6.5.1
+The channel shown for a multi-channel (EXR) surface layer can be chosen (primary and secondary texture).
+
+- Surfaces: **Primary Texture Channel and Secondary Texture Channel** in the surface properties choose which channel of a multi-channel (EXR) layer is shown, by index (0, 1, 2, … as the layer has; for vector layers usually X, Y, Z), e.g. of a normal or gravity vector, instead of always the first; `-` and greyed out for single-channel and DDS/TIFF layers, reset when the layer changes, saved with the scene (docs/TextureChannels.md)
+
 ## 6.5.0
 The Projected Images panel is organised in four tabs; the selected image can be shown beside the main view.
 
