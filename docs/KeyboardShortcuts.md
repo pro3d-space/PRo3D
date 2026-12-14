@@ -55,10 +55,16 @@ In **Map View**, **R** drops the pan (Shift + right-drag or middle-drag) and ret
 straight-down, north-up view centred on the body, at the same distance
 ([MapView.md](MapView.md#pan)). In the other navigation modes R does nothing.
 
+## P: hide / show all projections
+
+**P** in the 3D view switches every image projection off and on again, like the eye in
+the *Projection Stack* header ([ProjectedImageVisibility.md](ProjectedImageVisibility.md)).
+A message says which.
+
 ## Keys handled only by the 3D view
 
 Everything else (F1–F4 interaction modes, Enter / Backspace / Escape while drawing, 0–3
-semantics, 1–4 confidence, C, PageUp / PageDown, MapView WASD and R, …) is still handled by the render control.
+semantics, 1–4 confidence, C, P, PageUp / PageDown, MapView WASD and R, …) is still handled by the render control.
 These keys only work while the 3D view has keyboard focus, which it takes as soon as the cursor
 enters it. Ctrl+click picking also depends on that focus, because the 3D view tracks whether
 Ctrl is held. When the view loses focus, for example because you click a dock panel, it

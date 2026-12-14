@@ -919,6 +919,19 @@ type ProjectedImageListModel =
         /// wins. Holds ids into `images`, so sorting the library leaves it
         /// alone. Never longer than ProjectedImages.maxCount.
         stack                : IndexList<Guid>
+        /// Stack images switched off with their eye icon: they stay in the stack (and
+        /// keep their place) but are not projected. Only ids in `stack`. Saved with the
+        /// scene as file names (GisApp "projectedImagesHidden").
+        /// See docs/ProjectedImageVisibility.md.
+        hiddenInStack        : HashSet<Guid>
+        /// Hidden file names read from a scene, waiting for the library like
+        /// `pendingStack` (restoreStack). Empty otherwise.
+        [<NonAdaptive>]
+        pendingHidden        : list<string>
+        /// All projections switched off (the stack header's eye icon, P in the 3D view):
+        /// nothing is projected, in every projection mode, hover previews included --
+        /// like opacity 0. Not saved.
+        projectionsHidden    : bool
         /// Library, stack or STAC result entry under the mouse. Previewed on top of
         /// the stack and given a footprint; see ProjectedImageListModel.effectiveStack.
         hoveredImage         : Option<Guid>
@@ -1003,6 +1016,10 @@ module ProjectedImageListModel =
     let isInStack (id : Guid) (m : ProjectedImageListModel) =
         m.stack |> IndexList.exists (fun _ i -> i = id)
 
+    /// A stack image switched off with its eye icon (hiddenInStack).
+    let isHidden (id : Guid) (m : ProjectedImageListModel) =
+        HashSet.contains id m.hiddenInStack
+
     /// `stack` with `id` moved to `position` (0 = bottom, clamped): removed, then
     /// inserted, so the entries between the old and the new place shift by one.
     /// Unchanged when `id` is not in the stack.
@@ -1017,6 +1034,8 @@ module ProjectedImageListModel =
     /// The image the projection is focused on -- the dragged stack row, else the
     /// hovered row -- and the opacity factor for every *other* layer
     /// (ProjectedImages.fadeFor*). None: nothing faded.
+    /// A hidden stack image is no focus: it is not projected, so fading the others
+    /// toward it would only dim the surface.
     let stackFocus (m : ProjectedImageListModel) : Option<Guid * float> =
         match m.stackDrag with
         | Some d -> Some (d.image, ProjectedImages.fadeForStackFocus)
@@ -1024,6 +1043,7 @@ module ProjectedImageListModel =
             m.hoveredImage |> Option.map (fun id ->
                 if isInStack id m then id, ProjectedImages.fadeForStackFocus
                 else id, ProjectedImages.fadeForLibraryFocus)
+        |> Option.filter (fun (id, _) -> not (isHidden id m))
 
     /// What actually gets projected: the stack, plus the hovered image on top
     /// as a preview when it is not already part of the stack (D4). Hovering an
@@ -1037,11 +1057,17 @@ module ProjectedImageListModel =
     /// projectionMode Selected / FirstInStack project one image only: the hovered
     /// one while something is hovered (and no stack row is dragged), else the
     /// selected image / the top of the (drag-previewed) stack.
+    ///
+    /// Visibility (docs/ProjectedImageVisibility.md): projectionsHidden projects
+    /// nothing at all; hidden stack images (hiddenInStack) are left out of the
+    /// stack modes -- FirstInStack shows the topmost *visible* one -- but Selected
+    /// still projects the selected image, which was picked explicitly.
     let effectiveStack (m : ProjectedImageListModel) : IndexList<Guid> =
         let committed =
             match m.stackDrag with
             | Some { image = id; target = Some p } -> moveInStack id p m.stack
             | _ -> m.stack
+        let committed = committed |> IndexList.filter (fun id -> not (isHidden id m))
         let solo (fallback : Option<Guid>) =
             let shown =
                 match m.stackDrag, m.hoveredImage with
@@ -1051,6 +1077,7 @@ module ProjectedImageListModel =
             | Some id -> IndexList.single id
             | None -> IndexList.empty
         match m.projectionMode with
+        | _ when m.projectionsHidden -> IndexList.empty
         | ProjectionStackMode.Selected -> solo m.selectedImage
         | ProjectionStackMode.FirstInStack -> solo (committed |> IndexList.tryLast)
         | _ ->
@@ -1096,11 +1123,40 @@ module ProjectedImageListModel =
         let stack = ids |> List.rev |> List.truncate ProjectedImages.maxCount |> IndexList.ofList
         { m with stack = stack; pendingStack = [] }, List.rev missing
 
+    /// The hidden stack images as file names, bottom -> top -- what a scene stores
+    /// (GisApp "projectedImagesHidden"). A stack still waiting for its folder passes
+    /// its pending names through, like stackFileNames.
+    let hiddenFileNames (m : ProjectedImageListModel) : list<string> =
+        if not m.pendingStack.IsEmpty then m.pendingHidden
+        else
+            m.stack
+            |> IndexList.toList
+            |> List.choose (fun id ->
+                if isHidden id m then tryFind id m |> Option.map (fun i -> System.IO.Path.GetFileName i.texture)
+                else None)
+
+    /// Hides the stack images named in a scene, after restoreStack rebuilt the stack
+    /// (matched like restoreStack: exactly, else case-insensitively). Names that are
+    /// not on the stack are ignored; pendingHidden is consumed.
+    let restoreHidden (names : list<string>) (m : ProjectedImageListModel) : ProjectedImageListModel =
+        let wanted = names |> List.map fileKey |> HashSet.ofList
+        let hidden =
+            m.stack
+            |> IndexList.toList
+            |> List.choose (fun id ->
+                tryFind id m |> Option.bind (fun i ->
+                    if HashSet.contains (fileKey i.texture) wanted then Some id else None))
+            |> HashSet.ofList
+        { m with hiddenInStack = hidden; pendingHidden = [] }
+
     let initial : ProjectedImageListModel = {
         images = IndexList.Empty;
         imageDirectory = None;
         pendingStack = [];
         stack = IndexList.Empty;
+        hiddenInStack = HashSet.empty;
+        pendingHidden = [];
+        projectionsHidden = false;
         hoveredImage = None;
         stacImages = HashMap.empty;
         projectionMode = ProjectionStackMode.FullStack;
@@ -1232,6 +1288,12 @@ type ProjectedImageListMessage =
     /// already in the stack or the stack is at ProjectedImages.maxCount.
     | AddToStack of Guid
     | RemoveFromStack of Guid
+    /// A stack row's eye icon: stop / resume projecting this stack image; it keeps
+    /// its place in the stack (hiddenInStack).
+    | ToggleHiddenInStack of Guid
+    /// The stack header's eye icon and P in the 3D view: switch every projection
+    /// off / on (projectionsHidden).
+    | ToggleProjectionsHidden
     /// Move a stack entry to the given position, 0 = bottom. Clamped.
     | MoveInStack of Guid * int
     /// Drag & drop in the stack panel: a row starts being dragged ...
