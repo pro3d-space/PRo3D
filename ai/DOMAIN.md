@@ -139,7 +139,7 @@ Actions cover assigning bodies/frames to surfaces, observing (positioning at a t
 ## Transformations & False-Color
 
 - **`src/PRo3D.Core/TransformationApp.fs`** — per-object placement: translation, yaw/pitch/roll with a selectable `EulerMode` (6 orderings), scaling, and a `PivotMode` (`NoPivot`/`BBCenter`/`PickPivot`). Computes the full `Trafo3d` from a reference-system basis: `getReferenceSystemBasis_global`/`_local`, `calcFullTrafo`, `getNorthAndUpFromPivot`. Used by surfaces, scene objects, scale bars.
-- **`src/PRo3D.Core/VisualizationAndTFApp.fs`** + **`src/PRo3D.Base/FalseColors/`** — false-color legends and transfer functions applied to scalar layers (`FalseColorsModel`: interval, color scheme, legend). See `docs/Contour-Lines.md` and `docs/Feature-Multitexture.md`.
+- **`src/PRo3D.Core/VisualizationAndTFApp.fs`** + **`src/PRo3D.Base/FalseColors/`** — false-color legends and transfer functions applied to scalar layers (`FalseColorsModel`: interval, color scheme, legend). See `docs/Contour-Lines.md` and `docs/Feature-Multitexture.md`; the per-texture channel selection (`primaryTextureLayer` / `secondaryTextureLayer`, `TextureChannel.toTextureId`) is in `docs/TextureChannels.md`.
 
 ---
 

@@ -14,3 +14,5 @@ release folds them into `PRODUCT_RELEASE_NOTES.md`.
   and an empty list (docs/Build-Deploy-System.md).
 
 ## Pending
+
+- Surfaces: **a Channel drop-down (X / Y / Z) below the Primary and the Secondary Texture** in the surface properties chooses which channel of a multi-channel (EXR) layer is shown, e.g. a normal or gravity vector, instead of always the first; saved with the scene (docs/TextureChannels.md)

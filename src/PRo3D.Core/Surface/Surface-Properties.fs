@@ -16,7 +16,35 @@ open PRo3D.Base
 open PRo3D.Core
 open PRo3D.Core.Surface
 
-module SurfaceProperties =        
+/// Which channel of a multi-channel texture layer a surface shows. The OPC loader
+/// (Aardvark.GeoSpatial.Opc TextureLoading) extracts the selected channel of an EXR
+/// layer into a single-channel texture; DDS/TIFF layers ignore the selection and
+/// load whole. Without a selection the loader takes channel 0 (X).
+module TextureChannel =
+
+    /// The channels offered in the UI: X, Y, Z.
+    let channels = [ 0; 1; 2 ]
+
+    let label (channel : int) =
+        match channel with
+        | 0 -> "X"
+        | 1 -> "Y"
+        | 2 -> "Z"
+        | c -> sprintf "Channel %d" c
+
+    /// The texture reference the OPC loader gets for a layer and an optional channel.
+    let toTextureId (layer : Option<TextureLayer>) (channel : Option<int>) : Option<Aardvark.GeoSpatial.Opc.TextureId> =
+        match layer, channel with
+        | Some l, Some c ->
+            Some { texture = Aardvark.GeoSpatial.Opc.TextureReference.LegacyId l.index
+                   channel = Aardvark.GeoSpatial.Opc.ChannelReference.ChannelWithIndex c }
+        | Some l, None ->
+            Some { texture = Aardvark.GeoSpatial.Opc.TextureReference.LegacyId l.index
+                   channel = Aardvark.GeoSpatial.Opc.ChannelReference.NoChannelSelection }
+        | None, _ ->
+            None
+
+module SurfaceProperties =
 
     [<Literal>]
     let ramp = "Ramp"
@@ -34,6 +62,7 @@ module SurfaceProperties =
         | SetPriority    of Numeric.Action        
         | SetScalarMap   of Option<ScalarLayer>
         | SetPrimaryTexture of Option<TextureLayer>
+        | SetPrimaryTextureChannel of Option<int>
         | SetSecondaryTexture of Option<TextureLayer>
         | SetSecondaryTextureChannel of Option<int>
         | SetTransferFunctionMode of Option<string>
@@ -94,6 +123,8 @@ module SurfaceProperties =
             | None -> { model with selectedScalar = None }
         | SetPrimaryTexture texture ->                
             { model with primaryTexture = texture } |> Console.print
+        | SetPrimaryTextureChannel channel ->
+            { model with primaryTextureLayer = channel } |> Console.print
         | SetSecondaryTexture texture ->                
             { model with secondaryTexture = texture } |> Console.print
         | SetSecondaryTextureChannel channel -> 
@@ -219,6 +250,15 @@ module SurfaceProperties =
                         "Off draws the surface in plain grey, shaded only by the lighting (sun lighting if on, else a light at the camera) - to compare geometry without the texture."
                 ]
                 yield Html.row "Primary Texture:"   [UI.dropDown'' model.textureLayers model.primaryTexture  (fun x -> SetPrimaryTexture x) (fun x -> x.label)]
+                yield Html.row "Channel:" [
+                    UI.dropDown''
+                        (AList.ofList TextureChannel.channels)
+                        (model.primaryTextureLayer |> AVal.map (Option.defaultValue 0 >> Some))
+                        SetPrimaryTextureChannel
+                        TextureChannel.label
+                    |> UI.wrapToolTip DataPosition.Bottom
+                        "Which channel of a multi-channel (EXR) texture layer to show: X = channel 0, Y = 1, Z = 2. RGB images (DDS/TIFF) ignore it."
+                ]
                 
                 let tfToName (tf : ColorMaps.TF) =
                     match tf with
@@ -227,6 +267,15 @@ module SurfaceProperties =
                 
                 yield Html.row "Transfer Function"    [ div [] [UI.dropDown'' (AList.ofList [ramp; passthrough]) (model.transferFunction |> AVal.map (fun tf -> Some (tfToName tf.tf))) SetTransferFunctionMode (fun a -> a)]]
                 yield Html.row "Secondary Texture:"   [UI.dropDown'' model.textureLayers model.secondaryTexture (fun x -> SetSecondaryTexture x) (fun x -> x.label)]
+                yield Html.row "Channel:" [
+                    UI.dropDown''
+                        (AList.ofList TextureChannel.channels)
+                        (model.secondaryTextureLayer |> AVal.map (Option.defaultValue 0 >> Some))
+                        SetSecondaryTextureChannel
+                        TextureChannel.label
+                    |> UI.wrapToolTip DataPosition.Bottom
+                        "Which channel of a multi-channel (EXR) texture layer to show: X = channel 0, Y = 1, Z = 2. RGB images (DDS/TIFF) ignore it."
+                ]
                 
                 let! tf = model.transferFunction
 

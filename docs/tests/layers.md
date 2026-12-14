@@ -26,7 +26,8 @@ Test needs to be done manually, by importing multilayer opcs:
 
     ![](./images/layers4_1.png)
     * perform blending, choose a color map and check wether two layers can be visualizated properly
+    * for a multi-channel EXR layer (e.g. Normal or Gravity), switch the primary texture's *Channel* between X, Y and Z: the surface changes; do the same for the secondary texture with the Ramp transfer function ([Texture Channels](../TextureChannels.md))
 
     ![](./images/layers5.png)
  - [ ] Save the scene
- - [ ] Check whether the visualization properties appear as tested befor saving.
+ - [ ] Check whether the visualization properties appear as tested befor saving, including the selected texture channels.

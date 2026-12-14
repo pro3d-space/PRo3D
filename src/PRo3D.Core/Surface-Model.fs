@@ -706,7 +706,12 @@ type Surface = {
 
     textureLayers   : IndexList<TextureLayer>
     primaryTexture     : Option<TextureLayer>
+    /// Channel of a multi-channel (EXR) primary texture layer to show: 0 = X, 1 = Y, 2 = Z.
+    /// None = the loader's default, channel 0. RGB images (DDS/TIFF) ignore it.
+    primaryTextureLayer : Option<int>
     secondaryTexture   : Option<TextureLayer>
+    /// Channel of a multi-channel (EXR) secondary texture layer to show: 0 = X, 1 = Y, 2 = Z.
+    /// None = the loader's default, channel 0. RGB images (DDS/TIFF) ignore it.
     secondaryTextureLayer : Option<int>
     transferFunction   : TransferFunction
     opcxPath        : Option<string>
@@ -824,6 +829,7 @@ module Surface =
                     selectedScalar        = selectedScalar
                     textureLayers         = textureLayers
                     primaryTexture        = selectedTexture
+                    primaryTextureLayer   = None
                     secondaryTexture      = None
                     secondaryTextureLayer = None
                     transferFunction      = TransferFunction.empty
@@ -876,6 +882,7 @@ module Surface =
             let! textureLayers   = Json.read "textureLayers"
             let! selectedTexture = Json.read "selectedTexture"
 
+            let! primaryTextureLayer = Json.readOrDefault "primaryTextureLayer" None
             let! secondaryTexture = Json.readOrDefault "secondaryTexture" None
             let! secondaryTextureLayer = Json.readOrDefault "secondaryTextureLayer" None
             let! transferFunction = Json.readOrDefault "transferFunction" TransferFunction.empty
@@ -935,6 +942,7 @@ module Surface =
                     selectedScalar       = selectedScalar
                     textureLayers        = textureLayers
                     primaryTexture       = selectedTexture
+                    primaryTextureLayer  = primaryTextureLayer
 
                     secondaryTexture = secondaryTexture
                     secondaryTextureLayer = secondaryTextureLayer
@@ -996,6 +1004,7 @@ type Surface with
             do! Json.write "selectedScalar" x.selectedScalar
             do! Json.write "textureLayers" (x.textureLayers |> IndexList.toList)
             do! Json.write "selectedTexture" x.primaryTexture
+            do! Json.write "primaryTextureLayer" x.primaryTextureLayer
 
             do! Json.write "secondaryTexture" x.secondaryTexture
             do! Json.write "secondaryTextureLayer" x.secondaryTextureLayer

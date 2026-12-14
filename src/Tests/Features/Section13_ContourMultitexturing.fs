@@ -7,7 +7,9 @@ module PRo3D.Tests.Section13_ContourMultitexturing
 
 open Aardvark.Base
 open Aardvark.UI.Primitives              // Numeric, ColorPicker
+open Aardvark.GeoSpatial.Opc             // TextureReference, ChannelReference
 
+open Chiron
 open Expecto
 
 open PRo3D.Base                          // TextureCombiner
@@ -81,6 +83,94 @@ let private latLonTests =
         }
     ]
 
+// TC-13.2 Multitexturing — texture channel selection (docs/TextureChannels.md)
+let private textureChannelTests =
+
+    let layer : TextureLayer = { version = TextureLayer.current; label = "Normal"; index = 3 }
+
+    let roundTrip (s : Surface) : Surface =
+        s
+        |> Json.serialize
+        |> Json.formatWith JsonFormattingOptions.Pretty
+        |> Json.parse
+        |> Json.deserialize
+
+    testList "Texture channels" [
+
+        test "TC-13.2 a new surface has no channel selected for either texture" {
+            let s = makeSurface "s"
+            Expect.isNone s.primaryTextureLayer "primary channel should default to None (loader default, X)"
+            Expect.isNone s.secondaryTextureLayer "secondary channel should default to None (loader default, X)"
+        }
+
+        test "TC-13.2 SetPrimaryTextureChannel selects the channel" {
+            let s = SurfaceProperties.update (makeSurface "s") (SurfaceProperties.Action.SetPrimaryTextureChannel (Some 2))
+            Expect.equal s.primaryTextureLayer (Some 2) "the primary texture channel should be 2 (Z)"
+            Expect.isNone s.secondaryTextureLayer "the secondary channel must not change"
+        }
+
+        test "TC-13.2 SetPrimaryTextureChannel None resets the channel" {
+            let s = SurfaceProperties.update (makeSurface "s") (SurfaceProperties.Action.SetPrimaryTextureChannel (Some 1))
+            let s = SurfaceProperties.update s (SurfaceProperties.Action.SetPrimaryTextureChannel None)
+            Expect.isNone s.primaryTextureLayer "the primary channel should be reset"
+        }
+
+        test "TC-13.2 changing the texture keeps the selected channel" {
+            let s = SurfaceProperties.update (makeSurface "s") (SurfaceProperties.Action.SetPrimaryTextureChannel (Some 1))
+            let s = SurfaceProperties.update s (SurfaceProperties.Action.SetPrimaryTexture (Some layer))
+            Expect.equal s.primaryTextureLayer (Some 1) "switching the layer keeps the channel"
+        }
+
+        test "TC-13.2 the offered channels are X, Y and Z" {
+            Expect.equal TextureChannel.channels [ 0; 1; 2 ] "channels 0, 1, 2"
+            Expect.equal (TextureChannel.channels |> List.map TextureChannel.label) [ "X"; "Y"; "Z" ] "labels"
+            Expect.equal (TextureChannel.label 3) "Channel 3" "an index past Z gets a generic label"
+        }
+
+        test "TC-13.2 toTextureId with a channel requests that channel" {
+            match TextureChannel.toTextureId (Some layer) (Some 1) with
+            | Some id ->
+                Expect.equal id.texture (TextureReference.LegacyId 3) "the layer index"
+                Expect.equal id.channel (ChannelReference.ChannelWithIndex 1) "channel 1"
+            | None -> failtest "expected a texture id"
+        }
+
+        test "TC-13.2 toTextureId without a channel leaves the choice to the loader" {
+            match TextureChannel.toTextureId (Some layer) None with
+            | Some id ->
+                Expect.equal id.texture (TextureReference.LegacyId 3) "the layer index"
+                Expect.equal id.channel ChannelReference.NoChannelSelection "no channel selection"
+            | None -> failtest "expected a texture id"
+        }
+
+        test "TC-13.2 toTextureId without a texture gives no texture" {
+            Expect.isNone (TextureChannel.toTextureId None (Some 2)) "no layer, no texture id"
+        }
+
+        test "TC-13.2 both channels survive a scene save and load" {
+            let s =
+                { makeSurface "s" with
+                    primaryTexture        = Some layer
+                    primaryTextureLayer   = Some 2
+                    secondaryTexture      = Some { layer with index = 4; label = "Gravity" }
+                    secondaryTextureLayer = Some 1 }
+            let r = roundTrip s
+            Expect.equal r.primaryTextureLayer (Some 2) "primary channel persisted"
+            Expect.equal r.secondaryTextureLayer (Some 1) "secondary channel persisted"
+        }
+
+        test "TC-13.2 a scene saved before channel selection loads with no primary channel" {
+            let s = { makeSurface "s" with primaryTexture = Some layer }
+            let old =
+                match Json.serialize s with
+                | Json.Object o -> Json.Object (Map.remove "primaryTextureLayer" o)
+                | other -> failtestf "a surface should serialize to a JSON object, got %A" other
+            let r : Surface = Json.deserialize old
+            Expect.isNone r.primaryTextureLayer "a missing field reads as None"
+            Expect.equal r.primaryTexture (Some layer) "the texture itself is unaffected"
+        }
+    ]
+
 // TC-13.2 Multitexturing
 let private multiTextureTests =
     testList "Multitexturing" [
@@ -99,6 +189,8 @@ let private multiTextureTests =
             let s = SurfaceProperties.update (makeSurface "s") (SurfaceProperties.Action.SetSecondaryTextureChannel (Some 1))
             Expect.equal s.secondaryTextureLayer (Some 1) "the secondary texture channel should be 1"
         }
+
+        textureChannelTests
     ]
 
 // TC-13.3 Cross Sections
