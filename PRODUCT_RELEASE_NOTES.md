@@ -1,3 +1,8 @@
+## 6.5.0
+The Projected Images panel is organised in four tabs; the selected image can be shown beside the main view.
+
+- Projected Images panel: **four tabs instead of a column of sections**: *Selected Image*, *Settings* (projection and instrument settings), *Images* (filters, image library, image search) and *Projected Images* (the stack); the arrow on *Selected Image* **shows the selected image in the main view, beside the panel**, so it stays in sight while you work in the other tabs (docs/ProjectedImagesPanel.md)
+
 ## 6.4.14
 Picking on large OPCs is much faster; projected images can be hidden one by one or all at once (P).
 
