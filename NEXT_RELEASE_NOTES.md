@@ -14,3 +14,5 @@ release folds them into `PRODUCT_RELEASE_NOTES.md`.
   and an empty list (docs/Build-Deploy-System.md).
 
 ## Pending
+
+- Projected images: an **eye icon per Projection Stack row** hides that image without taking it off the stack, and the **eye in the stack header**, or **P** in the 3D view, hides all projections at once (like opacity 0) (docs/ProjectedImageVisibility.md)

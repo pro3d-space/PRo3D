@@ -193,6 +193,42 @@ let tests =
             Expect.isEmpty r.pendingStack "consumed"
         }
 
+        test "TC-12.3 hidden stack images are saved as file names and hidden again on load" {
+            let dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "imgs")
+            let img (name : string) =
+                { PRo3D.ImageMapping.ProjectedImageApp.initial with id = Guid.NewGuid(); texture = System.IO.Path.Combine(dir, name) }
+            let a, b, c = img "a.png", img "B.tif", img "c.png"
+            let list =
+                { PRo3D.ImageMapping.ProjectedImageListModel.initial with
+                    images = FSharp.Data.Adaptive.IndexList.ofList [ a; b; c ]
+                    imageDirectory = Some dir
+                    stack = FSharp.Data.Adaptive.IndexList.ofList [ c.id; a.id; b.id ]
+                    hiddenInStack = FSharp.Data.Adaptive.HashSet.ofList [ b.id; c.id ]
+                    projectionsHidden = true }
+            Expect.equal (PRo3D.ImageMapping.ProjectedImageListModel.hiddenFileNames list) [ "c.png"; "B.tif" ] "file names, bottom -> top"
+
+            let m = GisApp.initial None
+            let serialized =
+                { m with projectedImageList = list } |> Json.serialize |> Json.formatWith JsonFormattingOptions.SingleLine
+            Expect.stringContains serialized "projectedImagesHidden" "own key"
+            let restored : GisApp = serialized |> Json.parse |> Json.deserialize
+            Expect.equal restored.projectedImageList.pendingHidden [ "c.png"; "B.tif" ] "pending until the folder is imported"
+            Expect.isFalse restored.projectedImageList.projectionsHidden "the global switch is not saved"
+            Expect.equal (PRo3D.ImageMapping.ProjectedImageListModel.hiddenFileNames restored.projectedImageList) [ "c.png"; "B.tif" ] "a scene saved before the import keeps them"
+            let unset = { m with projectedImageList = { list with hiddenInStack = FSharp.Data.Adaptive.HashSet.empty } } |> Json.serialize |> Json.formatWith JsonFormattingOptions.SingleLine
+            Expect.isFalse (unset.Contains "projectedImagesHidden") "not written when nothing is hidden"
+            let old : GisApp = unset |> Json.parse |> Json.deserialize
+            Expect.isEmpty old.projectedImageList.pendingHidden "a scene without the key hides nothing"
+
+            // re-import mints new ids: names map back case-insensitively, only onto the stack
+            let a', b', c' = img "a.png", img "B.tif", img "c.png"
+            let reimported = { PRo3D.ImageMapping.ProjectedImageListModel.initial with images = FSharp.Data.Adaptive.IndexList.ofList [ a'; b'; c' ] }
+            let r, _ = PRo3D.ImageMapping.ProjectedImageListModel.restoreStack [ "a.png"; "b.tif" ] reimported
+            let r = PRo3D.ImageMapping.ProjectedImageListModel.restoreHidden [ "B.TIF"; "c.png" ] r
+            Expect.equal (r.hiddenInStack |> FSharp.Data.Adaptive.HashSet.toList) [ b'.id ] "b hidden; c is not on the stack"
+            Expect.isEmpty r.pendingHidden "consumed"
+        }
+
         test "TC-12.3 dragging a stack row previews the drop; cancel restores, drop commits" {
             let img (name : string) =
                 { PRo3D.ImageMapping.ProjectedImageApp.initial with id = Guid.NewGuid(); texture = name }

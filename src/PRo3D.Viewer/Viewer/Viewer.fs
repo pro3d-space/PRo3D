@@ -2461,7 +2461,16 @@ module ViewerApp =
                     let m = { m with shiftFlag = true}
                     Log.line "[Viewer] ShiftFlag %A" m.shiftFlag
                     m
-                | Aardvark.Application.Keys.C -> 
+                // P: every image projection off / on, like the Projection Stack header's
+                // eye icon (docs/ProjectedImageVisibility.md)
+                | Aardvark.Application.Keys.P when not m.ctrlFlag ->
+                    let gis = m.scene.gisApp
+                    let list =
+                        PRo3D.ImageMapping.ProjectedImageListApp.update
+                            gis.projectedImageList PRo3D.ImageMapping.ProjectedImageListMessage.ToggleProjectionsHidden
+                    { m with scene = { m.scene with gisApp = { gis with projectedImageList = list } } }
+                    |> logScreen 2000 (if list.projectionsHidden then "projections hidden (P shows them)" else "projections shown")
+                | Aardvark.Application.Keys.C ->
                     Log.line "[Viewer] reset orbit to center"
                     let c   = m.scene.config
                     let ref = m.scene.referenceSystem

@@ -221,6 +221,10 @@ outlined in blue; the ☰ handle marks the rows as draggable). ↑ / ↓ move on
 step, ✕ removes. A removed image leaves the 3D view at once, also when its row was
 the one under the mouse (it used to stay projected as the hover preview).
 
+The **eye** in a row hides that image without taking it off the stack; the eye in
+the stack's header (or **P** in the 3D view) hides every projection at once. See
+[ProjectedImageVisibility.md](ProjectedImageVisibility.md).
+
 **Click a stack row's name to select** that image (again: deselect), as in the
 library: it is shown under *Selected Image* and projected alone in the
 *Selected* projection mode. The selection is one for all lists: the selected

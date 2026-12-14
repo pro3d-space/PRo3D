@@ -96,6 +96,7 @@ module ProjectedImageListApp =
             images = if gone.IsEmpty then m.images else m.images |> IndexList.filter (fun img -> keep img.id)
             stacImages = HashMap.empty
             stack = m.stack |> IndexList.filter keep
+            hiddenInStack = m.hiddenInStack |> HashSet.filter keep
             selectedImage = m.selectedImage |> Option.filter keep
             hoveredImage = m.hoveredImage |> Option.filter keep
             stackDrag = m.stackDrag |> Option.filter (fun d -> keep d.image)
@@ -366,7 +367,9 @@ module ProjectedImageListApp =
                 images = images'
                 imageDirectory = Some directory
                 pendingStack = []
+                pendingHidden = []
                 stack = IndexList.Empty
+                hiddenInStack = HashSet.empty
                 stackDrag = None
                 hoveredImage = None
                 // the filters stay: they are shared with the Image Search (STAC)
@@ -410,9 +413,16 @@ module ProjectedImageListApp =
             // as the hover preview -- on an empty stack, until the next import
             { m with
                 stack = m.stack |> IndexList.filter ((<>) id)
+                hiddenInStack = m.hiddenInStack |> HashSet.remove id
                 hoveredImage = m.hoveredImage |> Option.filter ((<>) id) }
             // a downloaded STAC image only the stack held goes
             |> pruneStacImages
+        | ToggleHiddenInStack id ->
+            if not (ProjectedImageListModel.isInStack id m) then m
+            elif ProjectedImageListModel.isHidden id m then { m with hiddenInStack = HashSet.remove id m.hiddenInStack }
+            else { m with hiddenInStack = HashSet.add id m.hiddenInStack }
+        | ToggleProjectionsHidden ->
+            { m with projectionsHidden = not m.projectionsHidden }
         | MoveInStack (id, position) ->
             { m with stack = ProjectedImageListModel.moveInStack id position m.stack }
         | StackDragStart id when ProjectedImageListModel.isInStack id m ->
@@ -719,13 +729,36 @@ module ProjectedImageListApp =
         /// first (what you see on the surface wins at the top). Reorder by
         /// dragging a row onto another (stackDragDrop) or with the arrows;
         /// add/remove from the library.
+        /// The eye icon of the header and of each row (docs/ProjectedImageVisibility.md),
+        /// as for annotations, surfaces and scene objects: open eye = shown.
+        let eyeIcon (hidden : aval<bool>) (titleShown : string) (titleHidden : string) (msg : ProjectedImageListMessage) =
+            Incremental.i (
+                amap {
+                    let! hidden = hidden
+                    yield clazz (if hidden then "hide icon" else "unhide icon")
+                    yield style "cursor: pointer"
+                    yield attribute "title" (if hidden then titleHidden else titleShown)
+                    yield onClick (fun _ -> msg)
+                } |> AttributeMap.ofAMap) AList.empty
+
+        /// The stack header's eye: every projection off / on (P in the 3D view too)
+        let allProjectionsEye =
+            eyeIcon m.projectionsHidden
+                "hide all projections (P in the 3D view)"
+                "all projections are hidden: show them (P in the 3D view)"
+                ToggleProjectionsHidden
+
         let stackPanel =
             Incremental.div (AttributeMap.ofList [ attribute "style" $"border: 2px solid black; margin-top: 10px" ]) (
                 alist {
                     let! stack = m.stack.Content
                     let count = stack.Count
-                    yield div [attribute "style" $"display: flex; font-weight: bold; border-bottom: 2px solid black; background: black; padding: 5px"] [
-                        text (sprintf "Projection Stack (%d/%d)" count ProjectedImages.maxCount)
+                    let headerText =
+                        m.projectionsHidden |> AVal.map (fun hidden ->
+                            sprintf "Projection Stack (%d/%d)%s" count ProjectedImages.maxCount (if hidden then " \u2013 all hidden" else ""))
+                    yield div [attribute "style" $"display: flex; align-items: center; gap: 6px; font-weight: bold; border-bottom: 2px solid black; background: black; padding: 5px"] [
+                        div [style "flex: 1"] [ Incremental.text headerText ]
+                        allProjectionsEye
                     ]
                     if count = 0 then
                         yield div [attribute "style" "padding: 5px; font-style: italic; color: white"] [
@@ -745,6 +778,7 @@ module ProjectedImageListApp =
                             // the selected image is highlighted, as in the library and the
                             // Image Search list: all three show the one selectedImage
                             let selected = m.selectedImage |> AVal.map (fun sel -> sel = Some id)
+                            let hidden = m.hiddenInStack |> ASet.contains id
                             let rowAttributes =
                                 AttributeMap.union
                                     (AttributeMap.ofList [
@@ -760,12 +794,16 @@ module ProjectedImageListApp =
                             let nameAttributes =
                                 amap {
                                     let! selected = selected
-                                    yield style "flex: 1; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis"
+                                    let! hidden = hidden
+                                    // a hidden image's name is dimmed, like its eye says
+                                    let dim = if hidden then "; opacity: 0.45" else ""
+                                    yield style $"flex: 1; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis{dim}"
                                     yield attribute "title" (if selected then "click to deselect" else "click to select")
                                     yield onClick (fun _ -> SelectImage id)
                                 } |> AttributeMap.ofAMap
                             yield Incremental.div rowAttributes (AList.ofList [
                                 i [clazz "bars icon"; style "cursor: grab; opacity: 0.6"; attribute "title" "drag to reorder"] []
+                                eyeIcon hidden "hide this projection" "hidden: show this projection" (ToggleHiddenInStack id)
                                 i [clazz "arrow up icon"; style "cursor: pointer"; onClick (fun _ -> MoveInStack (id, stackPos + 1))] []
                                 i [clazz "arrow down icon"; style "cursor: pointer"; onClick (fun _ -> MoveInStack (id, stackPos - 1))] []
                                 i [clazz "remove icon"; style "cursor: pointer"; onClick (fun _ -> RemoveFromStack id)] []
