@@ -19,18 +19,16 @@ open PRo3D.Core.Surface
 /// Which channel of a multi-channel texture layer a surface shows. The OPC loader
 /// (Aardvark.GeoSpatial.Opc TextureLoading) extracts the selected channel of an EXR
 /// layer into a single-channel texture; DDS/TIFF layers ignore the selection and
-/// load whole. Without a selection the loader takes channel 0 (X).
+/// load whole. Without a selection the loader takes channel 0.
 module TextureChannel =
 
-    /// The channels offered in the UI: X, Y, Z.
-    let channels = [ 0; 1; 2 ]
+    /// Channels offered when a layer's channel count cannot be determined: the three of
+    /// the usual vector layers (normal, gravity, ...), so a failed probe never locks the
+    /// control.
+    let fallbackChannels = [ 0; 1; 2 ]
 
-    let label (channel : int) =
-        match channel with
-        | 0 -> "X"
-        | 1 -> "Y"
-        | 2 -> "Z"
-        | c -> sprintf "Channel %d" c
+    /// The UI shows the plain channel index.
+    let label (channel : int) = string channel
 
     /// The texture reference the OPC loader gets for a layer and an optional channel.
     let toTextureId (layer : Option<TextureLayer>) (channel : Option<int>) : Option<Aardvark.GeoSpatial.Opc.TextureId> =
@@ -140,13 +138,20 @@ module TextureChannel =
             channelCountCache.GetOrAdd(struct (dir, layer.index), fun struct (d, i) -> probeChannelCount d i)
         )
 
+    /// The channel indices offered for a layer with `channelCount` channels: 0 .. n-1 for
+    /// a multi-channel layer; none for a single-channel layer or a DDS/TIFF image the
+    /// loader reads whole; `fallbackChannels` when the count is unknown.
+    let options (channelCount : Option<int>) : list<int> =
+        match channelCount with
+        | Some n when n > 1 -> List.init n id
+        | Some _ -> []
+        | None -> fallbackChannels
+
     /// Whether choosing a channel can change what is shown. False only when the layer is
     /// known to have a single channel, or to be a DDS/TIFF image the loader reads whole;
     /// unknown stays selectable, so a failed probe never locks the control.
     let isSelectable (channelCount : Option<int>) =
-        match channelCount with
-        | Some n -> n > 1
-        | None -> true
+        not (List.isEmpty (options channelCount))
 
 module SurfaceProperties =
 
@@ -225,12 +230,18 @@ module SurfaceProperties =
                 Log.error "[SurfaceProperties] %A" scs
                 { model with selectedScalar = Some s} |> Console.print //; scalarLayers = scs 
             | None -> { model with selectedScalar = None }
-        | SetPrimaryTexture texture ->                
-            { model with primaryTexture = texture } |> Console.print
+        // A different layer resets its channel to the loader default (0): the old index
+        // may not exist in the new layer.
+        | SetPrimaryTexture texture when texture = model.primaryTexture ->
+            model
+        | SetPrimaryTexture texture ->
+            { model with primaryTexture = texture; primaryTextureLayer = None } |> Console.print
         | SetPrimaryTextureChannel channel ->
             { model with primaryTextureLayer = channel } |> Console.print
-        | SetSecondaryTexture texture ->                
-            { model with secondaryTexture = texture } |> Console.print
+        | SetSecondaryTexture texture when texture = model.secondaryTexture ->
+            model
+        | SetSecondaryTexture texture ->
+            { model with secondaryTexture = texture; secondaryTextureLayer = None } |> Console.print
         | SetSecondaryTextureChannel channel -> 
             { model with secondaryTextureLayer = channel } |> Console.print
         | SetTransferFunctionMode (Some name) -> 
@@ -353,25 +364,36 @@ module SurfaceProperties =
                     |> UI.wrapToolTip DataPosition.Bottom
                         "Off draws the surface in plain grey, shaded only by the lighting (sun lighting if on, else a light at the camera) - to compare geometry without the texture."
                 ]
-                // Probes the layer's file once per OPC and layer (TextureChannel.channelCount caches).
-                let channelSelectable (texture : aval<Option<TextureLayer>>) =
+                // The channel indices the chosen layer offers; empty (shown as "-", greyed out)
+                // without a texture or for a single-channel/DDS/TIFF layer. Probes the layer's
+                // file once per OPC and layer (TextureChannel.channelCount caches).
+                let channelOptions (texture : aval<Option<TextureLayer>>) : aval<list<int>> =
                     (model.opcPaths, texture) ||> AVal.map2 (fun opcDirs texture ->
                         match texture with
-                        | Some layer -> TextureChannel.channelCount opcDirs layer |> TextureChannel.isSelectable
-                        | None -> false
+                        | Some layer -> TextureChannel.channelCount opcDirs layer |> TextureChannel.options
+                        | None -> []
                     )
+
+                let channelTip =
+                    "Index of the channel of a multi-channel (EXR) texture layer to show. For most multitexture layers with three channels, 0 represents X, 1 represents Y and 2 represents Z. Shows '-' and is greyed out while no texture is chosen, or when the layer has a single channel or is an RGB image (DDS/TIFF), where there is nothing to choose."
+
+                let channelDropDown (texture : aval<Option<TextureLayer>>) (channel : aval<Option<int>>) (change : Option<int> -> Action) =
+                    let options = channelOptions texture
+                    UI.dropDownWithEmptyTextEnabled
+                        (options |> AVal.map (List.isEmpty >> not))
+                        (options |> AVal.map IndexList.ofList |> AList.ofAVal)
+                        ((options, channel) ||> AVal.map2 (fun options channel ->
+                            match options with
+                            | [] -> None // shows "-"
+                            | _  -> Some (Option.defaultValue 0 channel)))
+                        change
+                        TextureChannel.label
+                        "-"
+                    |> UI.wrapToolTip DataPosition.Bottom channelTip
 
                 yield Html.row "Primary Texture:"   [UI.dropDown'' model.textureLayers model.primaryTexture  (fun x -> SetPrimaryTexture x) (fun x -> x.label)]
                 yield Html.row "Primary Texture Channel:" [
-                    UI.dropDownWithEmptyTextEnabled
-                        (channelSelectable model.primaryTexture)
-                        (AList.ofList TextureChannel.channels)
-                        (model.primaryTextureLayer |> AVal.map (Option.defaultValue 0 >> Some))
-                        SetPrimaryTextureChannel
-                        TextureChannel.label
-                        "-None-"
-                    |> UI.wrapToolTip DataPosition.Bottom
-                        "Which channel of a multi-channel (EXR) texture layer to show: X = channel 0, Y = 1, Z = 2. Greyed out while no texture is chosen, or when the layer has a single channel or is an RGB image (DDS/TIFF), where there is nothing to choose."
+                    channelDropDown model.primaryTexture model.primaryTextureLayer SetPrimaryTextureChannel
                 ]
                 
                 let tfToName (tf : ColorMaps.TF) =
@@ -382,15 +404,7 @@ module SurfaceProperties =
                 yield Html.row "Transfer Function"    [ div [] [UI.dropDown'' (AList.ofList [ramp; passthrough]) (model.transferFunction |> AVal.map (fun tf -> Some (tfToName tf.tf))) SetTransferFunctionMode (fun a -> a)]]
                 yield Html.row "Secondary Texture:"   [UI.dropDown'' model.textureLayers model.secondaryTexture (fun x -> SetSecondaryTexture x) (fun x -> x.label)]
                 yield Html.row "Secondary Texture Channel:" [
-                    UI.dropDownWithEmptyTextEnabled
-                        (channelSelectable model.secondaryTexture)
-                        (AList.ofList TextureChannel.channels)
-                        (model.secondaryTextureLayer |> AVal.map (Option.defaultValue 0 >> Some))
-                        SetSecondaryTextureChannel
-                        TextureChannel.label
-                        "-None-"
-                    |> UI.wrapToolTip DataPosition.Bottom
-                        "Which channel of a multi-channel (EXR) texture layer to show: X = channel 0, Y = 1, Z = 2. Greyed out while no texture is chosen, or when the layer has a single channel or is an RGB image (DDS/TIFF), where there is nothing to choose."
+                    channelDropDown model.secondaryTexture model.secondaryTextureLayer SetSecondaryTextureChannel
                 ]
                 
                 let! tf = model.transferFunction
