@@ -228,9 +228,10 @@ module ViewerUtils =
                 | AdaptiveNone -> AVal.constant None //scalar |> Option.map(fun x -> x.index) //option<aval<int>>
             
             let! texture = s.primaryTexture 
+            let! channel = s.primaryTextureLayer
             let attr : AttributeParameters = 
                 {
-                    selectedTexture = texture |> Option.map (fun x -> { texture = TextureReference.LegacyId x.index; channel = ChannelReference.NoChannelSelection })
+                    selectedTexture = TextureChannel.toTextureId texture channel
                     selectedScalar  = scalar'//scalar  |> Option.map(fun x -> x.index |> AVal.force)
                 }
 
@@ -474,14 +475,7 @@ module ViewerUtils =
                     |> Sg.AttributeParameters( attributeParameters  (AVal.constant surf) )
                     
                     |> SecondaryTexture.Sg.applySecondaryTextureId (
-                            (surf.secondaryTexture, surf.secondaryTextureLayer) 
-                            ||> AVal.map2 (fun texture layer ->
-                                match texture, layer with
-                                | Some s, Some l -> Some { texture = TextureReference.LegacyId s.index; channel = ChannelReference.ChannelWithIndex l }
-                                | Some s, None -> 
-                                    Some { texture = TextureReference.LegacyId s.index; channel = ChannelReference.NoChannelSelection }
-                                | _ -> None
-                            )
+                            AVal.map2 TextureChannel.toTextureId surf.secondaryTexture surf.secondaryTextureLayer
                     )
                     |> Sg.pickable' pickable
 

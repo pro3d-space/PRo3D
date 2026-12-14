@@ -79,6 +79,7 @@ module SurfaceUtils =
             selectedScalar        = None
             textureLayers         = IndexList.empty
             primaryTexture        = None  
+            primaryTextureLayer   = None
             secondaryTexture      = None
             secondaryTextureLayer = None
             transferFunction      = TransferFunction.empty
