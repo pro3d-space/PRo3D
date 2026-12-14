@@ -37,7 +37,9 @@ To decide whether to grey the drop-down out, PRo3D looks the layer up in one pat
 the same way the loader resolves it, and reads the channel count from that EXR file's header
 (not its pixels). It does this once per OPC and layer, then keeps the result for the session.
 If the count cannot be determined, for example because the OPC is not where the scene says,
-the drop-down stays usable rather than locking you out, and offers `0`, `1` and `2`.
+the drop-down stays usable rather than locking you out, and offers `0`, `1` and `2`. A failed
+look-up is not kept: PRo3D tries again the next time the texture is chosen or the properties are
+shown, so a drive that was not mounted yet is picked up without a restart.
 
 If a channel past the layer's last one is selected anyway (an unknown count, or a scene saved with
 a channel for a layer that has since changed), the loader uses the **last** channel and writes
@@ -57,7 +59,7 @@ treats as channel 0. Scenes saved before this feature therefore load as they did
 - `TextureChannel.channelCount` (same file) finds the layer's file through
   `TexturePaths.tryGetLayer` / `TexturePaths.extractTexturePath`, with the loader's index mapping
   (`loaderLayerSlot`), and reads the count with `tryReadExrChannelCount`; `options` turns it
-  into the offered indices (empty: `-`, greyed out, via `UI.dropDownWithEmptyTextEnabled`).
+  into the offered indices (empty: `-`, greyed out; otherwise only the indices, no `-` entry, via `UI.dropDownOrEmptyText`).
 - `SetPrimaryTexture` / `SetSecondaryTexture` reset the channel to `None` when the layer changes.
 - `TextureChannel.toTextureId` (same file) turns a layer and a channel into the
   `Aardvark.GeoSpatial.Opc.TextureId` the OPC loader gets: `ChannelWithIndex i` with a channel

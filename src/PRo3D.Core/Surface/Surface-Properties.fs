@@ -127,15 +127,27 @@ module TextureChannel =
             Log.warn "[TextureChannel] could not determine the channels of layer %d in %s: %s" layerIndex opcDir e.Message
             None
 
+    /// Successful probes only: a failure (OPC not reachable yet, share not mounted, ...)
+    /// is not stored, so the next lookup probes again instead of keeping the fallback
+    /// for the rest of the session.
     let private channelCountCache =
-        System.Collections.Concurrent.ConcurrentDictionary<struct (string * int), Option<int>>()
+        System.Collections.Concurrent.ConcurrentDictionary<struct (string * int), int>()
 
     /// Channel count of a surface's texture layer, from the first of the surface's OPCs
-    /// that answers. Cached per OPC directory and layer: the probe opens one patch.xml and
-    /// reads one EXR header, once.
+    /// that answers. A determined count is cached per OPC directory and layer: the probe
+    /// opens one patch.xml and reads one EXR header, once. An undetermined one is retried
+    /// on the next lookup.
     let channelCount (opcDirs : list<string>) (layer : TextureLayer) : Option<int> =
         opcDirs |> List.tryPick (fun dir ->
-            channelCountCache.GetOrAdd(struct (dir, layer.index), fun struct (d, i) -> probeChannelCount d i)
+            let key = struct (dir, layer.index)
+            match channelCountCache.TryGetValue key with
+            | true, n -> Some n
+            | false, _ ->
+                match probeChannelCount dir layer.index with
+                | Some n ->
+                    channelCountCache.[key] <- n
+                    Some n
+                | None -> None
         )
 
     /// The channel indices offered for a layer with `channelCount` channels: 0 .. n-1 for
@@ -379,13 +391,14 @@ module SurfaceProperties =
 
                 let channelDropDown (texture : aval<Option<TextureLayer>>) (channel : aval<Option<int>>) (change : Option<int> -> Action) =
                     let options = channelOptions texture
-                    UI.dropDownWithEmptyTextEnabled
-                        (options |> AVal.map (List.isEmpty >> not))
-                        (options |> AVal.map IndexList.ofList |> AList.ofAVal)
+                    // No "-" entry beside the channels: None means channel 0, so it shows as 0.
+                    // A channel past the layer's last one shows as the last, which is what the
+                    // loader uses. No options: None, shown as the greyed-out "-".
+                    UI.dropDownOrEmptyText
+                        options
                         ((options, channel) ||> AVal.map2 (fun options channel ->
-                            match options with
-                            | [] -> None // shows "-"
-                            | _  -> Some (Option.defaultValue 0 channel)))
+                            List.tryLast options
+                            |> Option.map (fun last -> min last (Option.defaultValue 0 channel))))
                         change
                         TextureChannel.label
                         "-"

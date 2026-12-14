@@ -61,10 +61,7 @@ module UI =
             td [ clazz "right aligned" ] content
         ]
 
-    /// `dropDownWithEmptyText` that is greyed out and does not react while `enabled` is
-    /// false (the select's `disabled` attribute); it still shows the current selection.
-    let dropDownWithEmptyTextEnabled
-                   (enabled : aval<bool>)
+    let dropDownWithEmptyText
                    (values : alist<'a>)(selected : aval<Option<'a>>)
                    (change : Option<'a> -> 'msg) (f : 'a ->string) 
                    (emptyText : string) =
@@ -89,14 +86,7 @@ module UI =
                     
             onEvent "onchange" ["event.target.selectedIndex"] (fun x -> x |> List.head |> Int32.Parse |> cb)
 
-        let selectAttributes =
-            AttributeMap.ofListCond [
-                always ortisOnChange
-                always (style "color:black")
-                onlyWhen (enabled |> AVal.map not) (attribute "disabled" "disabled")
-            ]
-
-        Incremental.select selectAttributes
+        Incremental.select (AttributeMap.ofList [ortisOnChange; style "color:black"]) 
             (
                 alist {
                     yield Incremental.option (attributes emptyText) (AList.ofList [text emptyText])
@@ -104,11 +94,63 @@ module UI =
                 }
             )
 
-    let dropDownWithEmptyText
-                   (values : alist<'a>)(selected : aval<Option<'a>>)
-                   (change : Option<'a> -> 'msg) (f : 'a ->string) 
+    /// A drop-down over `values` without an empty entry, so nothing can be chosen that is
+    /// not one of the values. While `values` is empty it shows `emptyText` as its only
+    /// entry and is greyed out (the select's `disabled` attribute).
+    let dropDownOrEmptyText
+                   (values : aval<list<'a>>) (selected : aval<Option<'a>>)
+                   (change : Option<'a> -> 'msg) (f : 'a -> string)
                    (emptyText : string) =
-        dropDownWithEmptyTextEnabled (AVal.constant true) values selected change f emptyText
+
+        let isEmpty = values |> AVal.map List.isEmpty
+
+        let attributes (name : string) =
+            AttributeMap.ofListCond [
+                always (attribute "value" name)
+                onlyWhen (
+                    selected
+                    |> AVal.map (fun x ->
+                        match x with
+                        | Some s -> name = f s
+                        | None   -> name = emptyText
+                    )) (attribute "selected" "selected")
+            ]
+
+        // the index is into `values` itself: there is no empty entry before them
+        let onChange =
+            onEvent' "onchange" ["event.target.selectedIndex"] (fun args ->
+                let current = AVal.force values
+                match args with
+                | [ arg ] ->
+                    match Int32.TryParse arg with
+                    | true, i ->
+                        match List.tryItem i current with
+                        | Some v -> Seq.singleton (change (Some v))
+                        | None   -> Seq.empty
+                    | _ -> Seq.empty
+                | _ -> Seq.empty
+            )
+
+        let selectAttributes =
+            AttributeMap.ofListCond [
+                always onChange
+                always (style "color:black")
+                onlyWhen isEmpty (attribute "disabled" "disabled")
+            ]
+
+        Incremental.select selectAttributes
+            (
+                alist {
+                    let! empty = isEmpty
+                    if empty then
+                        yield Incremental.option (attributes emptyText) (AList.ofList [text emptyText])
+                    else
+                        yield! values
+                               |> AVal.map IndexList.ofList
+                               |> AList.ofAVal
+                               |> AList.map (fun x -> Incremental.option (attributes (f x)) (AList.ofList [text (f x)]))
+                }
+            )
 
     let dropDown'' (values : alist<'a>)(selected : aval<Option<'a>>)
                    (change : Option<'a> -> 'msg) (f : 'a ->string)  =
