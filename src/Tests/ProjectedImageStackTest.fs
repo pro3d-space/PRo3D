@@ -382,6 +382,60 @@ let tests () =
             }
         ]
 
+        // docs/ProjectedImageVisibility.md
+        testList "visibility" [
+            let a = mkImage "a" 1.0 DateTime.MinValue
+            let b = mkImage "b" 2.0 DateTime.MinValue
+            let c = mkImage "c" 3.0 DateTime.MinValue
+            let m = { mkModel [a; b; c] with stack = IndexList.ofList [a.id; b.id]; selectedImage = Some c.id }
+            let eff (m : ProjectedImageListModel) = ProjectedImageListModel.effectiveStack m |> IndexList.toList
+
+            test "a hidden stack image keeps its place but is not projected" {
+                let m = ProjectedImageListApp.update m (ToggleHiddenInStack a.id)
+                Expect.equal (stackIds m) [a.id; b.id] "still on the stack"
+                Expect.equal (eff m) [b.id] "not projected"
+                let m = ProjectedImageListApp.update m (ToggleHiddenInStack a.id)
+                Expect.equal (eff m) [a.id; b.id] "shown again"
+            }
+
+            test "only stack images can be hidden" {
+                let m = ProjectedImageListApp.update m (ToggleHiddenInStack c.id)
+                Expect.isEmpty m.hiddenInStack "c is not on the stack"
+            }
+
+            test "hovering a hidden stack row does not project it, nor fade the others" {
+                let m = { ProjectedImageListApp.update m (ToggleHiddenInStack a.id) with hoveredImage = Some a.id }
+                Expect.equal (eff m) [b.id] "still hidden"
+                Expect.isNone (ProjectedImageListModel.stackFocus m) "no focus on a hidden layer"
+                // the one-image modes show a hovered row alone: not a hidden one
+                Expect.equal (eff { m with projectionMode = ProjectionStackMode.FirstInStack }) [b.id] "FirstInStack: the top visible image"
+                Expect.equal (eff { m with projectionMode = ProjectionStackMode.Selected }) [c.id] "Selected: the selected image"
+            }
+
+            test "FirstInStack shows the topmost visible image; Selected ignores per-image hiding" {
+                let m = ProjectedImageListApp.update m (ToggleHiddenInStack b.id)
+                Expect.equal (eff { m with projectionMode = ProjectionStackMode.FirstInStack }) [a.id] "b hidden: a"
+                let m = { m with selectedImage = Some b.id; projectionMode = ProjectionStackMode.Selected }
+                Expect.equal (eff m) [b.id] "picked explicitly"
+            }
+
+            test "hiding all projects nothing, in every mode and on hover" {
+                let m = ProjectedImageListApp.update { m with hoveredImage = Some c.id } ToggleProjectionsHidden
+                for mode in [ ProjectionStackMode.FullStack; ProjectionStackMode.Selected; ProjectionStackMode.FirstInStack ] do
+                    Expect.isEmpty (eff { m with projectionMode = mode }) $"{mode}: nothing"
+                let m = ProjectedImageListApp.update m ToggleProjectionsHidden
+                Expect.equal (eff m) [a.id; b.id; c.id] "back, with the hover preview"
+            }
+
+            test "removing a hidden image from the stack forgets that it was hidden" {
+                let m = ProjectedImageListApp.update m (ToggleHiddenInStack a.id)
+                let m = ProjectedImageListApp.update m (RemoveFromStack a.id)
+                Expect.isEmpty m.hiddenInStack "gone with it"
+                let m = ProjectedImageListApp.update m (AddToStack a.id)
+                Expect.equal (eff m) [b.id; a.id] "added again: shown"
+            }
+        ]
+
         testList "copSidecarFallbacks" [
             // the COP delivery's defects, distilled (docs/COP-sidecar-issues.md)
             let copSidecar = """{
