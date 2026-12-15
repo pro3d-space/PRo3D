@@ -24,7 +24,7 @@ module private C =
     /// ComparisonApp.update with empty surfaces/annotations/bookmarks — enough for
     /// the surface-selection and area-picking actions, which do not read them.
     let run m (msg : ComparisonAction) =
-        ComparisonApp.update m SurfaceModel.initial ReferenceSystem.initial HashMap.empty HashMap.empty msg
+        ComparisonApp.update m SurfaceModel.initial ReferenceSystem.initial SurfacePlacement.none HashMap.empty HashMap.empty msg
         |> fst
 
 let tests =

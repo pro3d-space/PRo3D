@@ -15,8 +15,8 @@ open PRo3D.Comparison.ComparisonUtils
 [<CompilationRepresentation(CompilationRepresentationFlags.ModuleSuffix)>]
 module SurfaceMeasurements =
 
-    let getAxesAngles surface refSystem =
-        let trafo = SurfaceTransformations.fullTrafo' surface None None refSystem
+    let getAxesAngles surface refSystem (placement : SurfacePlacement) =
+        let trafo = SurfacePlacement.trafo placement surface refSystem
 
         let mutable rot = V3d.OOO
         let mutable tra = V3d.OOO
@@ -34,10 +34,11 @@ module SurfaceMeasurements =
     let getDimensions (surface : Surface)
                       (surfaceModel : SurfaceModel) 
                       (refSystem    : ReferenceSystem)
+                      (placement    : SurfacePlacement)
                       (originMode   : OriginMode) =
         let surfaceFilter (id : Guid) (l : Leaf) (s : SgSurface) = 
             id = surface.guid
-        let trafo = SurfaceTransformations.fullTrafo' surface None None refSystem
+        let trafo = SurfacePlacement.trafo placement surface refSystem
         let mutable rot = V3d.OOO
         let mutable tra = V3d.OOO
         let mutable sca = V3d.OOO
@@ -60,12 +61,12 @@ module SurfaceMeasurements =
         let localYDir = rotation.Transform refSystem.north.value.Normalized
         let localXDir = (localZDir.Cross localYDir).Normalized
 
-        let zDirHit = calculateRayHit origin localZDir surfaceModel refSystem surfaceFilter
-        let minusZDirHit = calculateRayHit origin -localZDir surfaceModel refSystem surfaceFilter
-        let yDirHit = calculateRayHit origin localYDir surfaceModel refSystem surfaceFilter
-        let minusYDirHit = calculateRayHit origin -localYDir surfaceModel refSystem surfaceFilter
-        let xDirHit = calculateRayHit origin localXDir surfaceModel refSystem surfaceFilter
-        let minusXDirHit = calculateRayHit origin -localXDir surfaceModel refSystem surfaceFilter
+        let zDirHit = calculateRayHit origin localZDir surfaceModel refSystem placement surfaceFilter
+        let minusZDirHit = calculateRayHit origin -localZDir surfaceModel refSystem placement surfaceFilter
+        let yDirHit = calculateRayHit origin localYDir surfaceModel refSystem placement surfaceFilter
+        let minusYDirHit = calculateRayHit origin -localYDir surfaceModel refSystem placement surfaceFilter
+        let xDirHit = calculateRayHit origin localXDir surfaceModel refSystem placement surfaceFilter
+        let minusXDirHit = calculateRayHit origin -localXDir surfaceModel refSystem placement surfaceFilter
 
         let zSize = Option.map2 (fun (a : V3d) b ->  Vec.Distance (a, b)) zDirHit minusZDirHit
         let ySize = Option.map2 (fun (a : V3d) b ->  Vec.Distance (a, b)) yDirHit minusYDirHit
@@ -80,6 +81,7 @@ module SurfaceMeasurements =
 
     let updateSurfaceMeasurement  (surfaceModel : SurfaceModel) 
                                   (refSystem    : ReferenceSystem) 
+                                  (placement    : SurfacePlacement)
                                   (originMode   : OriginMode)
                                   (surfaceName  : string) =
         let surfaceId = findSurfaceByName surfaceModel surfaceName
@@ -88,9 +90,9 @@ module SurfaceMeasurements =
             let surface = surfaceModel.surfaces.flat |> HashMap.find surfaceId |> Leaf.toSurface
             let sgSurface = surfaceModel.sgSurfaces |> HashMap.find surfaceId
       
-            let axesAngles = getAxesAngles surface refSystem
+            let axesAngles = getAxesAngles surface refSystem placement
             let dimensions = 
-                getDimensions surface surfaceModel refSystem originMode
+                getDimensions surface surfaceModel refSystem placement originMode
             {SurfaceMeasurements.init with rollPitchYaw = axesAngles
                                            dimensions   = dimensions
             } |> Some

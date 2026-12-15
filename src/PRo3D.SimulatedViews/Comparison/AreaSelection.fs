@@ -34,8 +34,6 @@ module AreaSelection =
             surfaceTrafo    = Trafo3d.Identity
             visible     = true
             highResolution = false
-            verticesSurf1 = IndexList.empty
-            verticesSurf2 = IndexList.empty
             statistics  = None
         }
 
@@ -43,6 +41,7 @@ module AreaSelection =
 
     let updateAreaStatistic  (surfaceModel : SurfaceModel) 
                               (refSystem    : ReferenceSystem) 
+                              (placement    : SurfacePlacement)
                               (pointSizeFactor : float)
                               (surfaceGeometry : DistanceMode)
                               (area         : AreaSelection)
@@ -62,7 +61,7 @@ module AreaSelection =
                                                      surfaceModel
                                                      surfaceGeometry
                                                      pointSizeFactor
-                                                     refSystem area )
+                                                     refSystem placement area )
         | _,_ -> None
 
     let update (m : AreaSelection) (action : AreaSelectionAction) =

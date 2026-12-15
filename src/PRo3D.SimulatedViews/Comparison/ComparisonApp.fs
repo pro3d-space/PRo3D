@@ -112,7 +112,8 @@ module ComparisonApp =
 
     let updateAreaStatistics (m            : ComparisonApp) 
                              (surfaceModel : SurfaceModel) 
-                             (refSystem    : ReferenceSystem) = 
+                             (refSystem    : ReferenceSystem)
+                             (placement    : SurfacePlacement) =
         Log.line "[Comparison] Calculating area statistics..."
         let surfaceModel = setSurfacesVisibleAndActive m.surface1 m.surface2 surfaceModel
         // An area whose statistics cannot be computed (a surface name that does not
@@ -122,7 +123,7 @@ module ComparisonApp =
             | Some s1, Some s2 ->
                 m.areas
                 |> HashMap.map (fun g x ->
-                    match updateAreaStatistic surfaceModel refSystem
+                    match updateAreaStatistic surfaceModel refSystem placement
                                               m.pointSizeFactor.value
                                               m.surfaceGeometryType
                                               x s1 s2 with
@@ -138,14 +139,15 @@ module ComparisonApp =
 
     let updateSurfaceMeasurements (m            : ComparisonApp) 
                                   (surfaceModel : SurfaceModel) 
-                                  (refSystem    : ReferenceSystem) = 
+                                  (refSystem    : ReferenceSystem)
+                                  (placement    : SurfacePlacement) =
         Log.line "[Comparison] Calculating coordinate system measurements..."
         let surfaceModel = setSurfacesVisibleAndActive m.surface1 m.surface2 surfaceModel
         let measurements1 = Option.bind (fun s1 -> updateSurfaceMeasurement 
-                                                        surfaceModel refSystem m.originMode s1) 
+                                                        surfaceModel refSystem placement m.originMode s1) 
                                         m.surface1 
         let measurements2 = Option.bind (fun s2 -> updateSurfaceMeasurement 
-                                                        surfaceModel refSystem m.originMode s2)
+                                                        surfaceModel refSystem placement m.originMode s2)
                                         m.surface2
         let surfaceMeasurements = 
             {
@@ -180,16 +182,17 @@ module ComparisonApp =
                            (surfaceModel : SurfaceModel) 
                            (annotations  : HashMap<Guid, Annotation.Annotation>) 
                            (bookmarks    : HashMap<Guid, Bookmark>)
-                           (refSystem    : ReferenceSystem) =
+                           (refSystem    : ReferenceSystem)
+                           (placement    : SurfacePlacement) =
         Log.line "[Comparison] Calculating surface measurements..."
         let surfaceModel = setSurfacesVisibleAndActive m.surface1 m.surface2 surfaceModel
-        let areas = updateAreaStatistics m surfaceModel refSystem
+        let areas = updateAreaStatistics m surfaceModel refSystem placement
 
         let annotationMeasurements =
             updateAnnotationMeasurements m surfaceModel annotations bookmarks refSystem
 
         let surfaceMeasurements =
-            updateSurfaceMeasurements m surfaceModel refSystem
+            updateSurfaceMeasurements m surfaceModel refSystem placement
 
         Log.line "[Comparison] Finished calculating surface measurements."
         {m with surfaceMeasurements    = surfaceMeasurements 
@@ -228,6 +231,7 @@ module ComparisonApp =
     let update (m            : ComparisonApp) 
                (surfaceModel : SurfaceModel) 
                (refSystem    : ReferenceSystem)
+               (placement    : SurfacePlacement)
                (annotations  : HashMap<Guid, Annotation.Annotation>) 
                (bookmarks    : HashMap<Guid, Bookmark>)
                (msg          : ComparisonAction) =
@@ -246,10 +250,10 @@ module ComparisonApp =
             //let m = updateMeasurements m surfaceModel annotations bookmarks refSystem
             //m , surfaceModel
         | UpdateCoordinateSystemMeasurements ->
-            let surfaceMeasurements = updateSurfaceMeasurements m surfaceModel refSystem
+            let surfaceMeasurements = updateSurfaceMeasurements m surfaceModel refSystem placement
             {m with surfaceMeasurements = surfaceMeasurements}, surfaceModel
         | UpdateAreaMeasurements ->
-            let areas = updateAreaStatistics m surfaceModel refSystem
+            let areas = updateAreaStatistics m surfaceModel refSystem placement
             {m with areas = areas} , surfaceModel
         | UpdateAnnotationMeasurements ->
             let annotationMeasurements = 
@@ -340,7 +344,7 @@ module ComparisonApp =
 
         | SetOriginMode originMode -> 
             let m = {m with originMode = originMode}
-            let m = updateMeasurements m surfaceModel annotations bookmarks refSystem
+            let m = updateMeasurements m surfaceModel annotations bookmarks refSystem placement
             m, surfaceModel
         | Nop -> m, surfaceModel
 
