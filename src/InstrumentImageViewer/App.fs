@@ -3,7 +3,6 @@ namespace Aardvark.Opc
 open System
 open System.Globalization
 open Aardvark.Base
-open Aardvark.Rendering
 open Aardvark.UI
 open Aardvark.UI.Primitives
 open FSharp.Data.Adaptive
@@ -13,6 +12,24 @@ open System.IO
 open Aardvark.Opc.Model
 
 module App =
+
+    module HistogramMode =
+        let all = [| Raw; Scaled; Output |]
+
+        let name = function
+            | Raw    -> "Raw"
+            | Scaled -> "Scaled"
+            | Output -> "Output"
+
+        let description = function
+            | Raw    -> "all bins"
+            | Scaled -> "without pure black / white"
+            | Output -> "after levels, without pure black / white"
+
+        /// next (+1) or previous (-1) mode, wrapping around
+        let step (d : int) (mode : HistogramMode) =
+            let i = Array.findIndex ((=) mode) all
+            all.[((i + d) % all.Length + all.Length) % all.Length]
 
     let initial : Model = {
         image = None;
@@ -25,13 +42,13 @@ module App =
         whitePoint = { Numeric.init with min = 0.0; max = 255.0; step = 1.0; value = 255.0 }
         applyTransferFunction = false
         source = None
+        histogramMode = HistogramMode.Scaled
     }
 
     let update (m : Model) (msg : Action) : Model =
         match msg with
         | SetColorMap cmap -> { m with colormap = cmap }
 
-        // keep black < white so the two handles can never cross
         | SetBlackPoint action ->
             let bp = Numeric.update m.blackPoint action
             { m with blackPoint = { bp with value = clamp 0.0 (m.whitePoint.value - 1.0) bp.value } }
@@ -69,6 +86,8 @@ module App =
                             }
                 }
         | SetViewportSize size -> { m with viewportSize = size }
+        | StepHistogramMode d ->
+            { m with histogramMode = HistogramMode.step d m.histogramMode }
         | Nop -> m
 
     // ------------------------------------------------------------------
@@ -106,18 +125,26 @@ module App =
 
         let rawHistogram =
             greyscaleSource |> AVal.map (fun s ->
+                let h = Array.zeroCreate<int> 256
                 match s with
                 | Some source ->
-                    let h = Array.zeroCreate<int> 256
-                    for v in source.values do
-                        let i = int (v * 255.0f + 0.5f)
-                        h.[i] <- h.[i] + 1
-                    h
-                | None -> Array.zeroCreate<int> 256 
+                    match source.pixels with
+                    | Bytes data ->
+                        for v in data do
+                            h.[int v] <- h.[int v] + 1
+                    | Floats data ->
+                        // raw values: rangeMin -> level 0, rangeMax -> level 255 (like the shader);
+                        // values outside the display range pile up at 0 / 255, as before
+                        let lo = float32 source.rangeMin
+                        let scale = 255.0f / float32 (source.rangeMax - source.rangeMin)
+                        for v in data do
+                            let x = (v - lo) * scale + 0.5f
+                            let i = if x <= 0.0f then 0 elif x >= 255.0f then 255 else int x
+                            h.[i] <- h.[i] + 1
+                | None -> ()
+                h
             )
 
-        // Histogram of the INPUT grey values (0..255). Like Photoshop's Levels,
-        // it does not change when the black/white points move; only the handles do.
         let inputCounts =
             rawHistogram |> AVal.map (fun h ->
                 let counts = Array.zeroCreate<int> 256
@@ -126,18 +153,44 @@ module App =
                     counts.[b] <- counts.[b] + h.[i]
                 counts)
 
-        // SVG path of the histogram (viewBox 0..256 x 0..100).
-        // The y-scale comes from the bins 1..254 only, so a big spike of pure
-        // black (bin 0) or pure white (bin 255) pixels does not squash the rest.
-        // Those two bars are cut off at the top (y is clamped to 0).
+        let outputCounts : aval<int[]> =
+            AVal.map3 (fun (h : int[]) (b : float) (w : float) ->
+                let counts = Array.zeroCreate<int> 256
+                let lo = b / 255.0
+                let range = (max (b + 1.0) w) / 255.0 - lo
+                for i in 0 .. h.Length - 1 do
+                    if h.[i] > 0 then
+                        let v = float i / float (h.Length - 1)          // value of fine bin i
+                        let t = min 1.0 (max 0.0 ((v - lo) / range))    // same as the shader
+                        let o = int (t * 255.0 + 0.5)                   // output level
+                        counts.[o] <- counts.[o] + h.[i]
+                counts) rawHistogram m.blackPoint.value m.whitePoint.value
+
+        let displayedCounts : aval<int[]> =
+            m.histogramMode |> AVal.bind (function
+                | Output       -> outputCounts
+                | Raw | Scaled -> inputCounts)
+
+        let histogramMax : aval<int> =
+            (displayedCounts, m.histogramMode) ||> AVal.map2 (fun c mode ->
+                match mode with
+                | Raw -> max 1 (Array.max c)
+                | Scaled | Output ->
+                    let innerMax = Array.max c.[1 .. 254]
+                    if innerMax > 0 then innerMax else max 1 (Array.max c))
+
         let histogramPath : aval<string> =
-            inputCounts |> AVal.map (fun c ->
-                let innerMax = Array.max c.[1 .. 254]
-                let maxC = float (if innerMax > 0 then innerMax else max 1 (Array.max c))
+            (displayedCounts, histogramMax) ||> AVal.map2 (fun c maxC ->
+                let maxC = float maxC
                 let sb = Text.StringBuilder "M0,100"
+                // 1 screen pixel in viewBox units (box is 120 px tall, viewBox 100 units). 
+                /// Any non-zero bins will always be at least 1 px tall, so they are visible.
+                let onePixel = 100.0 / 120.0
                 for i in 0 .. 255 do
                     let y = max 0.0 (100.0 - 100.0 * float c.[i] / maxC)
-                    sb.Append(String.Format(CultureInfo.InvariantCulture, " L{0},{1:0.0} L{2},{1:0.0}", i, y, i + 1)) |> ignore
+                    // any bin that holds pixels is at least 1 px tall
+                    let y = if c.[i] > 0 then min y (100.0 - onePixel) else y
+                    sb.Append(String.Format(CultureInfo.InvariantCulture, " L{0},{1:0.00} L{2},{1:0.00}", i, y, i + 1)) |> ignore
                 sb.Append(" L256,100 Z").ToString())
 
         let levelsHistogramView =
@@ -146,7 +199,6 @@ module App =
  
             let inv (f : float) = f.ToString(CultureInfo.InvariantCulture)
  
-            // CSS position of value v: thumb centre travels from 7px to (100% - 7px)
             let posOf (v : float) = sprintf "calc(7px + (100%% - 14px) * %s)" (inv (v / 255.0))
  
             // highlighted part of the track between the two handles
@@ -160,17 +212,6 @@ module App =
                                 (posOf b) (inv ((w - b) / 255.0)))
                     }))
                     AList.empty
- 
-            // visible round knob
-            //let knob (v : aval<float>) =
-            //    Incremental.div
-            //        (AttributeMap.ofAMap (amap {
-            //            let! v = v
-            //            yield style (
-            //                sprintf "position: absolute; top: 0; bottom: 4px;width: 14px; height: 14px; border-radius: 50%%; border: 2px solid #fff; box-sizing: border-box; transform: translateX(-50%%); pointer-events: none; left: %s;"
-            //                    (posOf v))
-            //        }))
-            //        AList.empty
 
             // visible triangle knob (points up at the track)
             let knob (color : string) (outline : string) (v : aval<float>) =
@@ -184,7 +225,6 @@ module App =
                     AList.empty
  
             // invisible input that does the dragging
-                        // invisible input that does the dragging
             let rangeInput (v : aval<float>) (zIndex : aval<int>) (toMsg : float -> Action) =
                 let syncValue =
                     "var e = document.getElementById('__ID__');" +
@@ -239,20 +279,96 @@ module App =
                         yield attribute "d" d
                     })
 
-            onBoot injectLevelsCss (div [style "position: relative; user-select: none;"] [
-                text "Input levels"
+            let arrowButton (icon : string) (d : int) =
+                button [
+                    clazz "ui mini inverted basic icon button"
+                    style "margin: 0; padding: 4px 6px;"
+                    onClick (fun _ -> StepHistogramMode d)
+                ] [ i [clazz (icon + " icon")] [] ]
 
-                div [style "margin: 0 7px;"] [
-                    Svg.svg [
-                        attribute "viewBox" "0 0 256 100"
-                        attribute "preserveAspectRatio" "none"
-                        style "display: block; width: 100%; height: 120px; overflow: hidden; border-left: 1px solid #aaa; border-bottom: 1px solid #aaa;"
-                    ] [
-                        Incremental.Svg.path pathAttributes
-                        shade (black |> AVal.map (fun b -> 0.0, b))
-                        shade (white |> AVal.map (fun w -> w + 1.0, 255.0 - w))
+            let countsAttributes =
+                AttributeMap.ofAMap (amap {
+                    yield style "position: relative; margin: 0 7px;"
+                    let! c = displayedCounts
+                    yield attribute "data-counts" ("[" + String.Join(",", c) + "]")
+                })
+
+            let hoverScript = """
+                var root = document.getElementById('__ID__');
+                var svg = root.querySelector('svg');
+                var tip = root.querySelector('.hist-tip');
+                var marker = root.querySelector('.hist-marker');
+                var last = null, counts = [], total = 0;
+
+                function current() {
+                    var s = root.getAttribute('data-counts') || '[]';
+                    if (s !== last) {
+                        last = s;
+                        counts = JSON.parse(s);
+                        total = counts.reduce(function (a, b) { return a + b; }, 0);
+                    }
+                    return counts;
+                }
+
+                svg.addEventListener('mousemove', function (e) {
+                    var c = current();
+                    if (!c.length) return;
+                    var r = svg.getBoundingClientRect();
+                    var x = e.clientX - r.left;
+                    var bin = Math.min(c.length - 1, Math.max(0, Math.floor(x / r.width * c.length)));
+                    var share = total > 0 ? ' (' + (100 * c[bin] / total).toFixed(2) + ' %)' : '';
+                    tip.textContent = 'Level ' + bin + ': ' + c[bin].toLocaleString('en-US') + ' px' + share;
+                    tip.style.display = 'block';
+                    tip.style.left = (x > r.width / 2 ? x - tip.offsetWidth - 8 : x + 8) + 'px';
+
+                    var w = r.width / c.length;
+                    marker.style.display = 'block';
+                    marker.style.left = (bin * w) + 'px';
+                    marker.style.width = Math.max(1, w) + 'px';
+                });
+
+                svg.addEventListener('mouseleave', function () {
+                    tip.style.display = 'none';
+                    marker.style.display = 'none';
+                });
+            """
+
+            onBoot injectLevelsCss (div [style "position: relative; user-select: none;"] [
+
+                // header: title left, mode switcher right
+                div [style "display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;"] [
+                    text "Input levels"
+                    div [style "display: flex; align-items: center; gap: 6px;"] [
+                        arrowButton "chevron left" -1
+                        div [style "min-width: 52px; text-align: center; font-weight: bold;"] [
+                            Incremental.text (m.histogramMode |> AVal.map HistogramMode.name)
+                        ]
+                        arrowButton "chevron right" 1
                     ]
                 ]
+
+                onBoot hoverScript (
+                    Incremental.div countsAttributes (AList.ofList [
+
+                        // highlight of the hovered bin
+                        div [clazz "hist-marker"; style "display: none; position: absolute; top: 0; height: 120px; background: rgba(178, 217, 2, 0.35); pointer-events: none;"] []
+
+                        // hover label
+                        div [clazz "hist-tip"; style "display: none; position: absolute; top: 18px; padding: 2px 6px; font-size: 11px; white-space: nowrap; color: #fff; background: rgba(0, 0, 0, 0.8); border: 1px solid #555; border-radius: 3px; pointer-events: none;"] []
+
+                        Svg.svg [
+                            attribute "viewBox" "0 0 256 100"
+                            attribute "preserveAspectRatio" "none"
+                            style "display: block; width: 100%; height: 120px; overflow: hidden; border-left: 1px solid #aaa; border-bottom: 1px solid #aaa;"
+                        ] [
+                            Incremental.Svg.path pathAttributes
+                            // darkening only makes sense on the input axis
+                            let showShade = m.histogramMode |> AVal.map (fun mode -> mode <> Output)
+                            shade ((black, showShade) ||> AVal.map2 (fun b show -> if show then (0.0, b) else (0.0, 0.0)))
+                            shade ((white, showShade) ||> AVal.map2 (fun w show -> if show then (w + 1.0, 255.0 - w) else (0.0, 0.0)))
+                        ]
+                    ])
+                )
  
                 // one slider, two handles
                 div [style "position: relative; height: 4px;"] [

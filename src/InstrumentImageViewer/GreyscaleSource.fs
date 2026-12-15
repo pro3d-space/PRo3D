@@ -98,23 +98,26 @@ module GreyscaleSource =
     let resolveImagePath (path : string) : Result<string, string> =
         resolve path |> Result.map fst
 
-    let private clamp01 (v : float) = if v < 0.0 then 0.0 elif v > 1.0 then 1.0 else v
-
-    let private stretchRaw (path : string) (width : int) (height : int) (raw : float[]) =
+    /// Keeps the raw values: the stretch [rangeMin, rangeMax] -> [0, 1] happens in the shader,
+    /// so nothing outside the display range is clipped away here.
+    /// The only per-pixel work left is double -> float32 (the reader returns float[]).
+    /// Non-finite values become rangeMin (black), as before; NaN must not reach the GPU,
+    /// because min/max with NaN is undefined in GLSL and linear filtering would spread it.
+    let private rawFloatImage (path : string) (width : int) (height : int) (raw : float[]) =
         let rangeMin, rangeMax =
             match BandValueRange.compute raw with
-            | Some r -> r.displayMin, r.displayMax
+            | Some r when r.displayMax > r.displayMin -> r.displayMin, r.displayMax
+            | Some r -> r.displayMin, r.displayMin + 1.0   // flat image: avoid a zero range
             | None -> 0.0, 1.0
 
-        let scale = 1.0 / (rangeMax - rangeMin)
-        let values =
-            raw |> Array.map (fun v ->
-                if Double.IsFinite v then float32 (clamp01 ((v - rangeMin) * scale)) else 0.0f)
+        let fill = float32 rangeMin
+        let values = raw |> Array.map (fun v -> if Double.IsFinite v then float32 v else fill)
 
-        Log.line "greyscale: %s stretched from [%g, %g] to [0, 1]" path rangeMin rangeMax
-        { width = width; height = height; values = values; rangeMin = rangeMin; rangeMax = rangeMax }
+        Log.line "greyscale: %s display range [%g, %g] (stretched on the GPU)" path rangeMin rangeMax
+        { width = width; height = height; pixels = Floats values; rangeMin = rangeMin; rangeMax = rangeMax }
 
     /// Decodes once and checks the channel count on the decoded image.
+    /// The bytes are kept as they are and uploaded as an R8 texture.
     let private loadByteImage (path : string) : Result<GreyscaleSourceImage, string> =
         let image = PixImage<byte>(path)
 
@@ -122,15 +125,23 @@ module GreyscaleSource =
             Result.Error (sprintf "Not a single-channel greyscale image (%d channels): %s" image.ChannelCount path)
         else
             let width, height = image.Size.X, image.Size.Y
-            let values = Array.zeroCreate<float32> (width * height)
-            let channel = image.GetChannel(0L)
+            let volume = image.Volume
 
-            for y in 0 .. height - 1 do
-                let row = y * width
-                for x in 0 .. width - 1 do
-                    values.[row + x] <- float32 channel.[x, y] / 255.0f
+            let pixels =
+                // a freshly decoded single-channel image is dense and row-major: take its array as is
+                if volume.Origin = 0L && volume.DX = 1L && volume.DY = int64 width
+                   && volume.Data.LongLength = int64 width * int64 height then
+                    volume.Data
+                else
+                    let data = Array.zeroCreate<byte> (width * height)
+                    let channel = image.GetChannel(0L)
+                    for y in 0 .. height - 1 do
+                        let row = y * width
+                        for x in 0 .. width - 1 do
+                            data.[row + x] <- channel.[x, y]
+                    data
 
-            Result.Ok { width = width; height = height; values = values; rangeMin = 0.0; rangeMax = 255.0 }
+            Result.Ok { width = width; height = height; pixels = Bytes pixels; rangeMin = 0.0; rangeMax = 255.0 }
 
     /// Opens the TIFF once: layout check and (for >8 bit) pixel read share the handle.
     let private loadTiff (path : string) : Result<GreyscaleSourceImage, string> =
@@ -146,7 +157,7 @@ module GreyscaleSource =
                     Some (Result.Error (sprintf "Not a single-channel greyscale image (%d samples per pixel): %s" samplesPerPixel path))
                 elif bitsPerSample > 8 then
                     TiffBandReader.readTiffBandAsFloat tif 0
-                    |> Result.map (fun (w, h, raw) -> stretchRaw path w h raw)
+                    |> Result.map (fun (w, h, raw) -> rawFloatImage path w h raw)
                     |> Some
                 else
                     None // 8-bit: let PixImage handle it (palette, MINISWHITE, ...)

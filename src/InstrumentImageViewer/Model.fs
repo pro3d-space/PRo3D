@@ -5,6 +5,11 @@ open Adaptify
 
 open Aardvark.Base
 
+type HistogramMode =
+    | Raw       // y-scale from all bins (pure black / white included)
+    | Scaled    // y-scale from bins 1..254 (pure black / white cut off at the top)
+    | Output    // after the levels mapping (what the shader shows)
+
 type ColorMap =
     | Magma = 0
     | Plasma = 1
@@ -39,16 +44,30 @@ module ColorMap =
         | ColorMap.Vanimo -> "vanimo.png"
         | _ -> "magma.png"
 
-/// values in [0,1], row-major; rangeMin/rangeMax are the raw values mapped to 0 and 1.
+/// Pixel data exactly as it is uploaded to the GPU, row-major.
+type GreyscalePixels =
+    | Bytes  of byte[]      // 8-bit images -> R8 texture, sampled as 0..1
+    | Floats of float32[]   // deep TIFFs   -> R32F texture, raw (unstretched) values
+
+/// rangeMin/rangeMax are the raw values that map to black (0) and white (255).
+/// The stretch itself is done in the shader (see GreyscaleSourceImage.sampledRange).
 [<ReferenceEquality>]
 type GreyscaleSourceImage =
     {
         width    : int
         height   : int
-        values   : float32[]
+        pixels   : GreyscalePixels
         rangeMin : float
         rangeMax : float
     }
+
+module GreyscaleSourceImage =
+    /// The values the shader actually samples for black (0) and white (255).
+    /// R8 textures are normalized by the GPU, so 0..255 arrives as 0..1.
+    let sampledRange (s : GreyscaleSourceImage) =
+        match s.pixels with
+        | Bytes _  -> 0.0, 1.0
+        | Floats _ -> s.rangeMin, s.rangeMax
 
 [<ModelType>]
 type Image =
@@ -74,6 +93,7 @@ type Model = {
     viewportSize : V2i
     imageWidth : int
     imageHeight : int
+    histogramMode : HistogramMode
 }
 
 type Action =
@@ -83,5 +103,5 @@ type Action =
     | ToggleTransferFunction 
     | LoadImage of string 
     | SetViewportSize of V2i
+    | StepHistogramMode of int  // -1 = previous mode, +1 = next mode
     | Nop
-

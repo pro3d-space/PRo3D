@@ -16,33 +16,74 @@ module CoreSg = Aardvark.SceneGraph.SgFSharp.Sg
 
 module Image =
 
-    // GPU path: normalized [0,1] float32 values, full precision.
+    // GPU path: 8-bit images as R8 (normalized by the GPU), deep images as raw R32F.
+    // The source arrays are wrapped, not copied; the upload is the only copy.
     let createRawGreyscaleTexture
         (source : aval<Option<GreyscaleSourceImage>>)
         : aval<ITexture> =
         source |> AVal.map (function
             | Some s ->
-                let output = PixImage<float32>(Col.Format.Gray, V2i(s.width, s.height))
-                Array.blit s.values 0 output.Volume.Data 0 s.values.Length
-                PixTexture2d(PixImageMipMap [| output :> PixImage |], false) :> ITexture
+                let size = V3l(int64 s.width, int64 s.height, 1L)
+                let image =
+                    match s.pixels with
+                    | Bytes data  -> PixImage<byte>(Col.Format.Gray, data.CreateImageVolume size) :> PixImage
+                    | Floats data -> PixImage<float32>(Col.Format.Gray, data.CreateImageVolume size) :> PixImage
+                PixTexture2d(PixImageMipMap [| image |], false) :> ITexture
             | None ->
                 DefaultTextures.checkerboard.GetValue())
+
+    /// The embedded PNG for a colormap (the same file the UI preview strip shows).
+    let private tryColorMapPng (colorMap : ColorMap) : byte[] option =
+        let fileName = ColorMap.getColorMapFileName colorMap
+
+        AppDomain.CurrentDomain.GetAssemblies()
+        |> Array.tryPick (fun assembly ->
+            assembly.GetManifestResourceNames()
+            |> Array.tryFind (fun name -> name.EndsWith(fileName, StringComparison.OrdinalIgnoreCase))
+            |> Option.map (fun resourceName ->
+                use stream = assembly.GetManifestResourceStream(resourceName)
+                use memory = new MemoryStream()
+                stream.CopyTo(memory)
+                memory.ToArray()))
+
+    /// 256 colors of the selected colormap, read from the same PNG as the preview,
+    /// sampled along the middle row. Falls back to the analytic approximation
+    /// only if the PNG is missing or can't be decoded.
+    let private colorMapLut (colorMap : ColorMap) : C4b[] =
+        let fromPng =
+            tryColorMapPng colorMap
+            |> Option.bind (fun bytes ->
+                try
+                    use stream = new MemoryStream(bytes)
+                    let image = PixImage.Load(stream).ToPixImage<byte>(Col.Format.RGBA)
+                    let m = image.GetMatrix<C4b>()
+                    let w, y = image.Size.X, image.Size.Y / 2
+                    Some (Array.init 256 (fun i ->
+                        let x = int (round (float i * float (w - 1) / 255.0))
+                        m.[x, y]))
+                with e ->
+                    Log.warn "colormap %A: could not decode PNG (%s), using approximation" colorMap e.Message
+                    None)
+
+        match fromPng with
+        | Some lut -> lut
+        | None -> Array.init 256 (fun i -> GreyscaleColor.sampleColorMap colorMap (float i / 255.0))
 
     /// 256 x 1 lookup texture for the selected colormap.
     let createGreyscaleColormapTexture
         (colorMap : aval<ColorMap>)
         : aval<ITexture> =
-        
-        AVal.custom (fun token ->
-            let selectedMap = colorMap.GetValue token
+
+        colorMap |> AVal.map (fun selectedMap ->
+            let lut = colorMapLut selectedMap
             let palette = PixImage<byte>(Col.Format.RGBA, V2i(256, 1))
             let mutable pixels = palette.GetMatrix<C4b>()
 
             for x in 0 .. 255 do
-                pixels.[x, 0] <- GreyscaleColor.sampleColorMap selectedMap (float x / 255.0)
+                pixels.[x, 0] <- lut.[x]
 
             PixTexture2d(PixImageMipMap [| palette :> PixImage |], false) :> ITexture
-        )    
+        )
 
     let createGreyscaleScene
         (source : aval<Option<GreyscaleSourceImage>>)
@@ -54,10 +95,21 @@ module Image =
         (imageHeight : aval<int>)
         : ISg =
 
-        let greyMin = blackPoint |> AVal.map (fun b -> float32 (b / 255.0))
-        let greyMax =
-            (blackPoint, whitePoint)
-            ||> AVal.map2 (fun b w -> float32 ((max (b + 1.0) w) / 255.0))
+        // Levels and the source's display stretch folded into one pair of uniforms,
+        // expressed in the values the texture actually holds.
+        let levels =
+            AVal.map3 (fun (src : Option<GreyscaleSourceImage>) (b : float) (w : float) ->
+                let lo, hi =
+                    match src with
+                    | Some s -> GreyscaleSourceImage.sampledRange s
+                    | None -> 0.0, 1.0
+                let span = hi - lo
+                float32 (lo + span * b / 255.0),
+                float32 (lo + span * (max (b + 1.0) w) / 255.0)
+            ) source blackPoint whitePoint
+
+        let greyMin = levels |> AVal.map fst
+        let greyMax = levels |> AVal.map snd
 
 
         let imageSize =
@@ -77,33 +129,9 @@ module Image =
         }
 
     let colorMapDataUrl (colorMap : ColorMap) =
-        let fileName = ColorMap.getColorMapFileName colorMap
-
-        let resource =
-            AppDomain.CurrentDomain.GetAssemblies()
-            |> Array.tryPick (fun assembly ->
-                assembly.GetManifestResourceNames()
-                |> Array.tryFind (fun name ->
-                    name.EndsWith(fileName, StringComparison.OrdinalIgnoreCase)
-                )
-                |> Option.map (fun resourceName ->
-                    assembly, resourceName
-                )
-            )
-
-        match resource with
-        | Some (assembly, resourceName) ->
-            use stream = assembly.GetManifestResourceStream(resourceName)
-            use memory = new MemoryStream()
-
-            stream.CopyTo(memory)
-
-            sprintf
-                "data:image/png;base64,%s"
-                (Convert.ToBase64String(memory.ToArray()))
-
-        | None ->
-            ""
+        match tryColorMapPng colorMap with
+        | Some bytes -> sprintf "data:image/png;base64,%s" (Convert.ToBase64String bytes)
+        | None -> ""
  
     let onResize (cb : V2i -> 'msg) =
         onEvent "onresize" ["{ X: $(this).width(), Y: $(this).height() }"]

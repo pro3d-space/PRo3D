@@ -5,8 +5,6 @@ open Aardvark.Base
 open FShade
 open Aardvark.Rendering.Effects
 
-// Own module and own uniform names (Grey*) so nothing clashes with ShadowHighlightShader,
-// which is [<AutoOpen>] and already declares MinValue/MaxValue/InstrumentImage/...
 module GreyscaleShaders =
 
     let greyRawSampler =
@@ -26,9 +24,7 @@ module GreyscaleShaders =
         }
 
     type UniformScope with
-        /// black point on the normalized [0,1] image
         member x.GreyMin : float32 = uniform?GreyMin
-        /// white point on the normalized [0,1] image
         member x.GreyMax : float32 = uniform?GreyMax
         member x.GreyUseColormap : bool = uniform?GreyUseColormap
         member x.GreyscaleImageSize : V2i = uniform?GreyscaleImageSize
@@ -39,29 +35,30 @@ module GreyscaleShaders =
         let vp  = uniform.ViewportSize
         let img = uniform.GreyscaleImageSize
 
-        let vpAspect  = float32 vp.X  / float32 vp.Y
-        let imgAspect = float32 img.X / float32 img.Y
-
-        // fit the image inside the viewport, centered
-        let hasImage = img.X > 0 && img.Y > 0
+        // fit the image inside the viewport, centered (letterbox / pillarbox)
+        let hasImage = img.X > 0 && img.Y > 0 && vp.X > 0 && vp.Y > 0
 
         let tc =
             if not hasImage then
-                v.tc                                   // nothing loaded: fill the window
+                v.tc
             else
                 let vpAspect  = float32 vp.X  / float32 vp.Y
                 let imgAspect = float32 img.X / float32 img.Y
-                if vpAspect > imgAspect then    // window is wider than the image
+                if vpAspect > imgAspect then
+                    // viewport is wider: image fills the height, bars left and right
                     let k = vpAspect / imgAspect
-                    V2f((v.tc.X - 0.5f) * k + 0.5f, (v.tc.Y - 0.5f) * k + 0.5f)
+                    V2f((v.tc.X - 0.5f) * k + 0.5f, v.tc.Y)
                 else
+                    // viewport is taller: image fills the width, bars top and bottom
                     let k = imgAspect / vpAspect
-                    V2f((v.tc.X - 0.5f) * k + 0.5f, (v.tc.Y - 0.5f) * k + 0.5f)
+                    V2f(v.tc.X, (v.tc.Y - 0.5f) * k + 0.5f)
 
         let outside = tc.X < 0.0f || tc.X > 1.0f || tc.Y < 0.0f || tc.Y > 1.0f
 
         let value = greyRawSampler.Sample(tc).X
-        let range = max 0.000001f (uniform.GreyMax - uniform.GreyMin)
+        // GreyMin/GreyMax are now in raw data units, which can be tiny (e.g. reflectance),
+        // so the guard only protects against a zero range.
+        let range = max 1e-30f (uniform.GreyMax - uniform.GreyMin)
         let t = min 1.0f (max 0.0f ((value - uniform.GreyMin) / range))
 
         let color =
