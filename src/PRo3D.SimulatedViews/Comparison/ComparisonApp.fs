@@ -412,23 +412,6 @@ module ComparisonApp =
     //                           )
     //    sg |> Sg.dynamic
 
-    let viewLegend (m : AdaptiveComparisonApp) =
-        let legend = 
-            AVal.map (fun s -> 
-                        match s with
-                        | Some s -> 
-                            let a = AMap.tryFind s m.areas
-                            let legend = 
-                                a |> AVal.map (fun a -> 
-                                                  match a with
-                                                  | Some a -> 
-                                                    AreaComparison.createColorLegend a
-                                                  | None -> div [] [])
-                            Incremental.div ([] |> AttributeMap.ofList) (AList.ofAValSingle legend)
-                        | None -> div [] []) m.selectedArea
-        Incremental.div ([] |> AttributeMap.ofList) (AList.ofAValSingle legend)
-        
-
     let view (m : AdaptiveComparisonApp) 
              (surfaces : AdaptiveSurfaceModel) =
         let measurementGui (name         : option<string>) 
@@ -575,8 +558,33 @@ module ComparisonApp =
                                          onMouseClick (fun _ -> RemoveArea area.id) ] []  
                                                          
 
+                        // shows/hides this area's distance legend in the render view's legend dock.
+                        // The flag lives in the area's statistics, so before they are computed
+                        // there is nothing to toggle: the icon is disabled then, rather than
+                        // taking a click it would drop (the legend shows once statistics exist).
+                        let legendIcon =
+                            let legendVisible =
+                                area.statistics |> AVal.bind (fun stats ->
+                                    match stats with
+                                    | AdaptiveSome stats -> stats.colorLegend.useFalseColors |> AVal.map ValueSome
+                                    | AdaptiveNone       -> AVal.constant ValueNone)
+                            let attributes =
+                                amap {
+                                    let! visible = legendVisible
+                                    match visible with
+                                    | ValueSome visible ->
+                                        yield clazz (if visible then "large paint brush icon" else "large paint brush grey icon")
+                                        yield attribute "title" "Show/hide the distance legend"
+                                        yield onMouseClick (fun _ -> AreaSelectionAction.SetLegendVisible (not visible))
+                                    | ValueNone ->
+                                        yield clazz "large paint brush grey disabled icon"
+                                        yield attribute "title" "The distance legend is available once the area's statistics are computed"
+                                } |> AttributeMap.ofAMap
+                            Incremental.i attributes AList.empty
+                            |> UI.map (fun x -> AreaSelectionMessage (area.id, x))
+
                         yield (Html.row label [selectIcon;visibleIcon;
-                                               resolutionIcon;deleteButton])
+                                               resolutionIcon;legendIcon;deleteButton])
 
                 
                 }

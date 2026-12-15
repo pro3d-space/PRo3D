@@ -228,9 +228,10 @@ module ViewerUtils =
                 | AdaptiveNone -> AVal.constant None //scalar |> Option.map(fun x -> x.index) //option<aval<int>>
             
             let! texture = s.primaryTexture 
+            let! channel = s.primaryTextureLayer
             let attr : AttributeParameters = 
                 {
-                    selectedTexture = texture |> Option.map (fun x -> { texture = TextureReference.LegacyId x.index; channel = ChannelReference.NoChannelSelection })
+                    selectedTexture = TextureChannel.toTextureId texture channel
                     selectedScalar  = scalar'//scalar  |> Option.map(fun x -> x.index |> AVal.force)
                 }
 
@@ -320,18 +321,8 @@ module ViewerUtils =
                         let! preTransform = surf.preTransform
                         let! flipZ = surf.transformation.flipZ
                         let! sketchFab = surf.transformation.isSketchFab
-                        if flipZ then 
-                            return Trafo3d.Scale(1.0, 1.0, -1.0) * (fullTrafo * preTransform)
-                        else if sketchFab then
-                            // TODO https://github.com/pro3d-space/PRo3D/issues/117
-                            // i'm not sure whether swithcYZTrafo is the right one here. Firstly, i think we should change the naming (also in the UI).
-                            // Secondly, do we need this as a third option: 
-                            //return Trafo3d.FromOrthoNormalBasis(V3d.IOO,-V3d.OIO,-V3d.OOI)
-                            // this was here before:
-                            return Sg.switchYZTrafo
-                        else
-                            return (fullTrafo * preTransform)
-                            //return Trafo3d.Scale(scaleFactor) * (fullTrafo * preTransform)
+                        // the one composition picking uses as well
+                        return SurfaceTransformations.compose flipZ sketchFab fullTrafo preTransform
                     }
 
                 let pickable = 
@@ -484,14 +475,7 @@ module ViewerUtils =
                     |> Sg.AttributeParameters( attributeParameters  (AVal.constant surf) )
                     
                     |> SecondaryTexture.Sg.applySecondaryTextureId (
-                            (surf.secondaryTexture, surf.secondaryTextureLayer) 
-                            ||> AVal.map2 (fun texture layer ->
-                                match texture, layer with
-                                | Some s, Some l -> Some { texture = TextureReference.LegacyId s.index; channel = ChannelReference.ChannelWithIndex l }
-                                | Some s, None -> 
-                                    Some { texture = TextureReference.LegacyId s.index; channel = ChannelReference.NoChannelSelection }
-                                | _ -> None
-                            )
+                            AVal.map2 TextureChannel.toTextureId surf.secondaryTexture surf.secondaryTextureLayer
                     )
                     |> Sg.pickable' pickable
 
@@ -652,18 +636,8 @@ module ViewerUtils =
                             let! preTransform = surf.preTransform
                             let! flipZ = surf.transformation.flipZ
                             let! sketchFab = surf.transformation.isSketchFab
-                            if flipZ then 
-                                return Trafo3d.Scale(1.0, 1.0, -1.0) * (fullTrafo * preTransform)
-                            else if sketchFab then
-                                // TODO https://github.com/pro3d-space/PRo3D/issues/117
-                                // i'm not sure whether swithcYZTrafo is the right one here. Firstly, i think we should change the naming (also in the UI).
-                                // Secondly, do we need this as a third option: 
-                                //return Trafo3d.FromOrthoNormalBasis(V3d.IOO,-V3d.OIO,-V3d.OOI)
-                                // this was here before:
-                                return Sg.switchYZTrafo
-                            else
-                                return (fullTrafo * preTransform)
-                                //return Trafo3d.Scale(scaleFactor) * (fullTrafo * preTransform)
+                            // the one composition picking uses as well
+                            return SurfaceTransformations.compose flipZ sketchFab fullTrafo preTransform
                         }
             
                 let test =             
@@ -881,6 +855,9 @@ module ViewerUtils =
             /// Surface.textureEnabled: false replaces the texture by untexturedAlbedo
             member x.SurfaceTextureEnabled : bool = x?SurfaceTextureEnabled
             member x.UntexturedSunLit : bool = x?SunLightEnabled
+            /// Sun / Lighting Mode Headlight -- or a sun mode while no sun direction can be
+            /// computed, as a fallback (wrapGisData)
+            member x.HeadlightEnabled : bool = x?HeadlightEnabled
 
         /// Untextured surfaces (Surface.textureEnabled = false), surface-colour band: the
         /// texture becomes a uniform light grey, so only the lighting below shows the shape.
@@ -892,23 +869,55 @@ module ViewerUtils =
                 return c
             }
 
-        /// Untextured surfaces without sun lighting, lighting band: a fixed light at the
+        type HeadlightVertex =
+            {
+                [<Color>] c : V4f
+                [<Semantic("ViewSpacePos")>] vp : V4f
+            }
+
+        /// The Headlight lighting mode, lighting band (textured and untextured surfaces): a fixed light at the
         /// camera (from upper left) over the face normal from screen-space derivatives of
         /// the view-space position -- view space per the precision rules, and no geometry
         /// stage needed. One return on purpose (#719, FShade#39).
-        let untexturedHeadlight (v : Vertex) =
+        ///
+        /// It shows the model's shape; a projected image is left alone by
+        /// projectedImageUnlit, which takes back this light like the sun's.
+        let untexturedHeadlight (v : HeadlightVertex) =
             fragment {
                 let mutable c = v.c
-                if not uniform.SurfaceTextureEnabled && not uniform.UntexturedSunLit then
+                // every surface, textured or not: the Headlight mode is a choice now, not
+                // the untextured surfaces' fallback it once was
+                if uniform.HeadlightEnabled then
                     let p = v.vp.XYZ
                     let n0 = Vec.cross (ddx p) (ddy p) |> Vec.normalize
                     let toCam = -p |> Vec.normalize
                     let n = if Vec.dot n0 toCam < 0.0f then -n0 else n0
                     let l = V3f(-0.4f, 0.5f, 0.77f) |> Vec.normalize
                     let ambient = 0.15f
-                    let i = ambient + (1.0f - ambient) * (Vec.dot n l |> max 0.0f)
-                    c <- V4f(v.c.XYZ * i, v.c.W)
+                    let lit = ambient + (1.0f - ambient) * (Vec.dot n l |> max 0.0f)
+                    c <- V4f(v.c.XYZ * lit, v.c.W)
                 return c
+            }
+
+        type ProjectedUnlitVertex =
+            {
+                [<Color>] c : V4f
+                /// the colour before lighting (PRo3D.Base.Shader.surfaceColor)
+                [<Semantic("SurfaceColor")>] sc : V4f
+                /// how much of the colour is projected image (stableImageProjectionStack)
+                [<Semantic("ProjectedCover")>] cover : float32
+            }
+
+        /// After the lighting band: a projected image is a photograph, so it already
+        /// shows the sun's shading and its shadows. Lighting it again by the terrain
+        /// (solarShadingLS, terrainSunShadow) would count the light twice, and the
+        /// headlight would print the model's shape over it. Where the projection stack
+        /// covers the fragment, the unlit colour is taken back in proportion to the
+        /// cover (the image opacity) -- the one place that handles it for every mode.
+        let projectedImageUnlit (v : ProjectedUnlitVertex) =
+            fragment {
+                let cover = clamp 0.0f 1.0f v.cover
+                return V4f(v.c.XYZ * (1.0f - cover) + v.sc.XYZ * cover, v.c.W)
             }
 
         let textureOrLightingIfPossible (v : Vertex) =
@@ -1376,6 +1385,9 @@ module ViewerUtils =
             PRo3D.SPICE.Shaders.terrainSunShadow |> toEffect
             // untextured surfaces without the sun: a camera light instead
             Shader.untexturedHeadlight |> toEffect
+            // a projected image carries its own lighting: take back the sun shading, cast
+            // shadows and headlight where it covers the surface
+            Shader.projectedImageUnlit |> toEffect
 
             // -- 3. overlays: drawn on the terrain, not part of it. After lighting so they stay
             // readable in shadow and on the night side; bottom -> top, each paints over the
@@ -1666,7 +1678,7 @@ module ViewerUtils =
         // per surface, shared by the per-patch applicator, the frustum wireframe and
         // the surface-effect variant switch (does not depend on the body value)
         let projectedImageData (surfaceId : Guid) (projectionRefused : aval<bool>) =
-            PRo3D.GIS.ProjectedImagesListAppHelper.getProjectedImageData m.scene.gisApp sunShadow.lightViewProj surfaceId "MARS"
+            PRo3D.GIS.ProjectedImagesListAppHelper.getProjectedImageData m.scene.gisApp sunShadow.lightViewProj surfaceId
             |> Option.map (ProjectionPreconditions.withoutProjection projectionRefused)
 
         let wrapGisData (surfaceTrafo : aval<Trafo3d>) (projData : Option<Sg.ProjectedImages>) (sg : ISg<_>) =
@@ -1685,6 +1697,19 @@ module ViewerUtils =
                 |> Sg.texture "ProjectedStackTextures" projectedStackTextures
                 |> Sg.uniform "ProjectedStackSlices" projectedStackSlices
                 |> Sg.uniform' "ProjectedImageModelViewProjValid" (PRo3D.GIS.ProjectedImagesListAppHelper.getSelectedImage  m.scene.gisApp.projectedImageList |> AVal.map Option.isSome)
+                // the camera light on untextured surfaces (Shader.untexturedHeadlight):
+                // the Headlight mode, and a sun mode that has no sun direction to use
+                |> Sg.uniform "HeadlightEnabled" (
+                    let sunLit =
+                        match projData with
+                        | Some p -> p.sunLightEnabled
+                        | None -> AVal.constant false
+                    (m.scene.gisApp.projectedImageList.lightingMode, sunLit)
+                    ||> AVal.map2 (fun mode sunLit ->
+                        match mode with
+                        | PRo3D.ImageMapping.LightingMode.Off -> false
+                        | PRo3D.ImageMapping.LightingMode.Headlight -> true
+                        | _ -> not sunLit))
                 |>  PRo3D.InstrumentVisualization.InstrumentImageVisualization.applyProperties {  imageProperties with instrumentImage = projectedTexture }
                 |> Sg.noEvents
 

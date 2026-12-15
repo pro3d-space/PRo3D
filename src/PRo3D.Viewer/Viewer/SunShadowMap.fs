@@ -104,12 +104,7 @@ module SunShadowMap =
             let! preTransform = surf.preTransform
             let! flipZ = surf.transformation.flipZ
             let! sketchFab = surf.transformation.isSketchFab
-            if flipZ then
-                return Trafo3d.Scale(1.0, 1.0, -1.0) * (fullTrafo * preTransform)
-            elif sketchFab then
-                return Sg.switchYZTrafo
-            else
-                return fullTrafo * preTransform
+            return PRo3D.Core.Surface.SurfaceTransformations.compose flipZ sketchFab fullTrafo preTransform
         }
 
     /// All OPC surfaces as shadow casters: fresh PatchNodes against the shadow

@@ -950,7 +950,9 @@ module ViewerApp =
     /// carried into render space by the surface's current placement, so the
     /// view lines up with where the projection actually sticks to the terrain.
     /// The camera the fly-to should end at, or None with a warning logged.
-    let flyToImageCamera (m : Model) (imageId : System.Guid) : Option<CameraView> =
+    /// The camera framing an image's projector, from the image file's metadata: a
+    /// library image's texture, or a catalog result's downloaded sidecars.
+    let flyToImagePathCamera (m : Model) (imagePath : string) : Option<CameraView> =
         let gis = m.scene.gisApp
         let projectionSurface =
             let bound =
@@ -969,19 +971,18 @@ module ViewerApp =
                 |> Seq.tryPick (fun (sid, _) ->
                     Gis.GisApp.getSpiceReferenceSystem gis sid
                     |> Option.map (fun r -> sid, r.body, r.referenceFrame))
-        let image = PRo3D.ImageMapping.ProjectedImageListModel.tryFind imageId gis.projectedImageList
         let observerSystemOpt = Gis.GisApp.getObserverSystem gis
 
-        match projectionSurface, image, observerSystemOpt with
-        | Some (surfaceId, EntitySpiceName body, frame), Some image, Some observerSystem ->
+        match projectionSurface, observerSystemOpt with
+        | Some (surfaceId, EntitySpiceName body, frame), Some observerSystem ->
             let (EntitySpiceName observerName) = observerSystem.body
-            let metadata = InstrumentMetadata.tryParseMetadataForImagePath image.texture
+            let metadata = InstrumentMetadata.tryParseMetadataForImagePath imagePath
             let resolved =
                 match metadata with
                 | Some mbi, _ ->
                     PRo3D.SPICE.InstrumentProjection.instrument2SpiceName mbi.instrument
                     |> Option.map (fun spiceName ->
-                        { ResolvedImage.path = image.texture
+                        { ResolvedImage.path = imagePath
                           metadata = metadata
                           mbi = mbi
                           spiceName = spiceName
@@ -989,12 +990,13 @@ module ViewerApp =
                 | _ -> None
             match resolved with
             | None ->
-                Log.warn "[Viewer] fly-to: no usable mbi metadata for %s" image.texture
+                Log.warn "[Viewer] fly-to: no usable mbi metadata for %s" imagePath
                 None
             | Some resolved ->
                 let camera =
-                    InstrumentObservation.projectorCamera
-                        None observerName frame.Value body
+                    InstrumentObservation.projectorCameraWith
+                        (PRo3D.ImageMapping.InstrumentFov.toInstruments gis.projectedImageList.instrumentFovs)
+                        None frame.Value body
                         gis.projectedImageList.projectionMethod resolved
                 match camera with
                 | Result.Error e ->
@@ -1034,7 +1036,7 @@ module ViewerApp =
                         let toBody = t.TransformPos V3d.Zero - pos |> Vec.normalize
                         if Vec.dot fwd toBody < 0.0 then
                             Log.warn "[Viewer] fly-to: %s looks away from the body centre (boresight . direction-to-body = %.3f)"
-                                image.texture (Vec.dot fwd toBody)
+                                imagePath (Vec.dot fwd toBody)
                         CameraView.lookAt pos (pos + fwd) up |> Some
         | _ ->
             // name each missing precondition: from an empty PRo3D all three trip in turn
@@ -1042,11 +1044,103 @@ module ViewerApp =
                 [ if Option.isNone observerSystemOpt then
                       yield "no observed body is set (GIS tab -> Current Observation Settings -> Observed body)"
                   if Option.isNone projectionSurface then
-                      yield "no surface is bound to a SPICE body (set the planet / Observed body, or GIS tab -> Surfaces -> pick an Entity and a Reference Frame)"
-                  if Option.isNone image then
-                      yield "the image is not in the projected-image library" ]
+                      yield "no surface is bound to a SPICE body (set the planet / Observed body, or GIS tab -> Surfaces -> pick an Entity and a Reference Frame)" ]
             Log.warn "[Viewer] fly-to needs: %s" (String.concat "; " missing)
             None
+
+    /// `flyToImagePathCamera` for a library image.
+    let flyToImageCamera (m : Model) (imageId : System.Guid) : Option<CameraView> =
+        match PRo3D.ImageMapping.ProjectedImageListModel.tryFind imageId m.scene.gisApp.projectedImageList with
+        | Some image -> flyToImagePathCamera m image.texture
+        | None ->
+            Log.warn "[Viewer] fly-to needs: the image is not in the projected-image library"
+            None
+
+    /// The STAC search worker (docs/StacImageSearch.md), created on first use: its
+    /// answers go through the mailbox, which exists only once the app runs.
+    let mutable private stacWorkerInstance : Option<PRo3D.GIS.StacSearch.Worker> = None
+
+    let private stacWorker (mailbox : MessagingMailbox) =
+        match stacWorkerInstance with
+        | Some w -> w
+        | None ->
+            let post msg =
+                PRo3D.ImageMapping.ProjectedImageListMessage.StacMessage msg
+                |> Gis.GisAppAction.ProjectedImageListMessage
+                |> ViewerAction.GisAppMessage
+                |> MailboxAction.ViewerAction
+                |> mailbox.Post
+            // a check calls SPICE: the background busy pill
+            PRo3D.GIS.StacSearch.checkScope <- fun f -> Busy.scopeBackground "image search" f
+            let w = PRo3D.GIS.StacSearch.Worker(post)
+            stacWorkerInstance <- Some w
+            w
+
+    /// A preview pick as the STAC search sees it: the point and normal in the picked
+    /// surface's body-fixed frame -- the frame the images' projectors live in. The
+    /// inverse of flyToImageCamera's placement.
+    let stacScene (m : Model) (surfaceName : string) (hitPoint : V3d) (normal : Option<V3d>) : Result<PRo3D.GIS.StacSearch.Scene, string> =
+        let gis = m.scene.gisApp
+        // runs on every preview pick while the tool is active: one pass, no Seq
+        let surface =
+            let mutable found = None
+            for (sid, leaf) in m.scene.surfacesModel.surfaces.flat do
+                if found.IsNone then
+                    let s = Leaf.toSurface leaf
+                    if s.name = surfaceName then found <- Some (sid, s)
+            found
+        // every check needs SPICE (the body's frame at the image's time, and the range for
+        // MbiAttitudeSpiceRange): without a kernel all of them would fail, one by one
+        let kernelLoaded = gis.spiceKernel.IsSome && gis.spiceKernelLoadSuccess
+        match surface, Gis.GisApp.getObserverSystem gis with
+        | _ when not kernelLoaded -> Result.Error PRo3D.GIS.StacSearch.noSpiceKernel
+        | None, _ -> Result.Error (sprintf "surface %s not found" surfaceName)
+        | _, None -> Result.Error "no observed body is set (GIS tab -> Current Observation Settings)"
+        | Some (surfaceId, surface), Some observerSystem ->
+            match Gis.GisApp.getSpiceReferenceSystem gis surfaceId with
+            | None -> Result.Error "the surface is not bound to a SPICE body (GIS tab -> Surfaces)"
+            | Some r ->
+                let (EntitySpiceName body) = r.body
+                let fullTrafo = TransformationApp.fullTrafo' surface.transformation m.scene.referenceSystem (Some r) (Some observerSystem)
+                // body-fixed -> render space
+                let t = fullTrafo * surface.preTransform
+                // A KdTree hit's normal is already in this frame, not in render space:
+                // the trees are intersected with the ray taken back through
+                // preTransform and fullTrafo (SurfaceIntersection.hitsPerSurface, the
+                // `localRay`). Transforming it again would rotate it by the surface's
+                // transformation. Only normalised here.
+                let localNormal (n : V3d) = Vec.normalize n
+                Result.Ok {
+                    instruments      = PRo3D.ImageMapping.InstrumentFov.toInstruments gis.projectedImageList.instrumentFovs
+                    frame            = r.referenceFrame.Value
+                    body             = body
+                    projectionMethod = gis.projectedImageList.projectionMethod
+                    point            = t.Backward.TransformPos hitPoint
+                    // the pick's KdTree normal: in this frame already (see localNormal)
+                    normal           = normal |> Option.map localNormal
+                }
+
+    /// Hand a point to the STAC search, when the Image Search tool is active: every
+    /// preview pick (Ctrl + move, the worker waits for the cursor to rest), and a click
+    /// (`now`: searched even if it is the last point). The search itself runs on the
+    /// worker; a point it cannot use only updates the status line.
+    let searchStacAt (mailbox : MessagingMailbox) (now : bool) (surfaceName : string) (hitPoint : V3d) (normal : Option<V3d>) (m : Model) =
+        let search = m.scene.gisApp.projectedImageList.stacSearch
+        // not connected: selecting the tool started connecting, or the user cancelled
+        if m.interaction <> Interactions.PickStacPoint || not (PRo3D.ImageMapping.StacSearchModel.isConnected search) then m
+        else
+            let filter = PRo3D.GIS.StacSearch.filterOf search m.scene.gisApp.projectedImageList.filter
+            match filter |> Result.bind (fun filter -> stacScene m surfaceName hitPoint normal |> Result.map (fun scene -> filter, scene)) with
+            | Result.Ok (filter, scene) ->
+                if now then (stacWorker mailbox).SearchNow(filter, scene)
+                else (stacWorker mailbox).Search(filter, scene)
+                m
+            | Result.Error e ->
+                let status = PRo3D.ImageMapping.StacSearchStatus.Failed e
+                if search.status = status then m
+                else
+                    m |> Optic.map _gisApp (fun g ->
+                        { g with projectedImageList = { g.projectedImageList with stacSearch = { search with status = status } } })
 
     let updateViewer
         (runtime   : IRuntime)
@@ -2087,6 +2181,7 @@ module ViewerApp =
                     | Some g when not g.movedSinceGrab && movedAway g ->
                         DrawingApp.update m.scene.referenceSystem drawingConfig None sendQueue m.navigation.camera.view m.shiftFlag m.drawing DrawingAction.ArmVertexGrab
                     | _ -> m.drawing
+                let m = searchStacAt mailbox false name hitPosOnRay normal m
                 { m with
                     surfaceIntersection = Some { surfaceName = name; hitPoint = hitPosOnRay; normal = normal }
                     cursorAttributes = attributes |> Option.map (fun hit -> { surfaceName = name; hit = hit })
@@ -2220,7 +2315,17 @@ module ViewerApp =
 
                                 let toLocal (v : V3d) = spiceTrafo.Backward.TransformPos(v)
 
-                                matchPickingInteraction sendQueue hit observedSystem (hitF >> Option.map toLocal) surf m                                    
+                                let m = matchPickingInteraction sendQueue hit observedSystem (hitF >> Option.map toLocal) surf m
+                                // Image Search tool: a click searches the point at once
+                                if m.interaction = Interactions.PickStacPoint then
+                                    let normal =
+                                        match Picking.pickRay m fray (Some surf.name) with
+                                        | Some (h, _) ->
+                                            let info = h.GetIntersectionRayHitInfo()
+                                            if info.HasValidNormal then Some info.Normal else None
+                                        | None -> None
+                                    searchStacAt mailbox true surf.name hit normal m
+                                else m
                             | None, _ -> 
                                 Log.error "[PickSurface] no hit of %s" name
                                 m
@@ -2314,7 +2419,13 @@ module ViewerApp =
             // the layout belongs to the user, not the scene; a fresh Golden Layout model would also
             // reset the version its browser channel compares against and swallow the next change
             // nor do the render controls on screen belong to it: they do not boot again
-            { initialModel with recent = m.recent; layout = m.layout; mainViewScenes = m.mainViewScenes }
+            // nor do the loaded SPICE kernels: they are process-wide, a new scene does not unload them
+            let gisApp =
+                { initialModel.scene.gisApp with
+                    spiceKernel            = m.scene.gisApp.spiceKernel
+                    spiceKernelLoadSuccess = m.scene.gisApp.spiceKernelLoadSuccess }
+            { initialModel with recent = m.recent; layout = m.layout; mainViewScenes = m.mainViewScenes
+                                scene = { initialModel.scene with gisApp = gisApp } }
             |> ViewerIO.loadRoverData
 
         | AnnotationMetadataMessage msg, _ ->
@@ -2350,7 +2461,16 @@ module ViewerApp =
                     let m = { m with shiftFlag = true}
                     Log.line "[Viewer] ShiftFlag %A" m.shiftFlag
                     m
-                | Aardvark.Application.Keys.C -> 
+                // P: every image projection off / on, like the Projection Stack header's
+                // eye icon (docs/ProjectedImageVisibility.md)
+                | Aardvark.Application.Keys.P when not m.ctrlFlag ->
+                    let gis = m.scene.gisApp
+                    let list =
+                        PRo3D.ImageMapping.ProjectedImageListApp.update
+                            gis.projectedImageList PRo3D.ImageMapping.ProjectedImageListMessage.ToggleProjectionsHidden
+                    { m with scene = { m.scene with gisApp = { gis with projectedImageList = list } } }
+                    |> logScreen 2000 (if list.projectionsHidden then "projections hidden (P shows them)" else "projections shown")
+                | Aardvark.Application.Keys.C ->
                     Log.line "[Viewer] reset orbit to center"
                     let c   = m.scene.config
                     let ref = m.scene.referenceSystem
@@ -2481,7 +2601,17 @@ module ViewerApp =
                 | Some _ when t <> Interactions.EditAnnotation -> { m.drawing with vertexGrab = None }
                 | _ -> m.drawing
 
-            { m with interaction = t; drawing = drawing } //|> UserFeedback.queueFeedback feedback
+            let m = { m with interaction = t; drawing = drawing } //|> UserFeedback.queueFeedback feedback
+
+            // the Image Search tool needs the catalog: selecting it connects (and opens
+            // the sign-in dialog if the catalog wants one)
+            let stac = m.scene.gisApp.projectedImageList.stacSearch
+            match t, stac.connection with
+            | Interactions.PickStacPoint, (PRo3D.ImageMapping.Disconnected | PRo3D.ImageMapping.ConnectionFailed _) ->
+                (stacWorker mailbox).Connect(stac.serverUrl, None)
+                m |> Optic.map _gisApp (fun g ->
+                    { g with projectedImageList = { g.projectedImageList with stacSearch = { stac with connection = PRo3D.ImageMapping.Connecting } } })
+            | _ -> m
         | ReferenceSystemMessage a,_ ->                                
             // the planet is the scene body: picking it also points the GIS at that body (#758)
             let planetBefore = m.scene.referenceSystem.planet
@@ -2919,8 +3049,78 @@ module ViewerApp =
         | WriteCameraMetadata (path, camera),_ ->
             m
         | GisAppMessage msg, _ ->
+            let stacBefore = m.scene.gisApp.projectedImageList.stacSearch
+            let downloadingBefore = stacBefore.downloading
             let m, gisApp =
                  Gis.GisApp.update m.scene.gisApp gisLenses m msg
+            let stacAfter = gisApp.projectedImageList.stacSearch
+
+            // STAC search: the worker runs the downloads and posts back through the
+            // mailbox, which only the Viewer has (docs/StacImageSearch.md)
+            match msg with
+            // a changed shared filter (Filters section) searches the last point again,
+            // like a changed STAC setting
+            | Gis.GisAppAction.ProjectedImageListMessage (PRo3D.ImageMapping.ProjectedImageListMessage.FilterMessage _)
+                when gisApp.projectedImageList.filter <> m.scene.gisApp.projectedImageList.filter
+                     && PRo3D.ImageMapping.StacSearchModel.isConnected stacAfter
+                     && stacAfter.query.IsSome ->
+                match PRo3D.GIS.StacSearch.filterOf stacAfter gisApp.projectedImageList.filter with
+                | Result.Ok filter -> (stacWorker mailbox).Rerun filter
+                | Result.Error _ -> ()
+            | Gis.GisAppAction.ProjectedImageListMessage (PRo3D.ImageMapping.ProjectedImageListMessage.StacMessage stac) ->
+                // a download the model just asked for (+, a click on the name, a hover
+                // preview: Fetch, SelectCandidate, PreviewDue) runs on the worker
+                let started = HashSet.difference stacAfter.downloading downloadingBefore
+                for itemId in started do
+                    match stacAfter.candidates |> IndexList.tryFind (fun _ c -> c.itemId = itemId) with
+                    | Some c -> (stacWorker mailbox).Fetch(itemId, c.assets)
+                    | None -> ()
+                match stac with
+                // the mouse entered a row whose image is not here yet: preview it after a short rest
+                | PRo3D.ImageMapping.StacSearchMessage.HoverCandidate (Some itemId)
+                    when stacAfter.hovered = Some itemId
+                         && (PRo3D.ImageMapping.ProjectedImageListApp.stacImage itemId gisApp.projectedImageList).IsNone
+                         && not (HashSet.contains itemId stacAfter.downloading)
+                         && PRo3D.ImageMapping.StacSearchModel.isConnected stacAfter ->
+                    (stacWorker mailbox).PreviewAfter itemId
+                // the connection: the attempts run on the worker, off this thread
+                | PRo3D.ImageMapping.StacSearchMessage.Connect when stacAfter.connection = PRo3D.ImageMapping.Connecting && stacBefore.connection <> PRo3D.ImageMapping.Connecting ->
+                    (stacWorker mailbox).Connect(stacAfter.serverUrl, None)
+                | PRo3D.ImageMapping.StacSearchMessage.SignIn (user, password) ->
+                    (stacWorker mailbox).Connect(stacAfter.serverUrl, Some (user, password))
+                // connected: the panel and the dialog start with this catalog and user next time
+                | PRo3D.ImageMapping.StacSearchMessage.ConnectFinished (user, PRo3D.ImageMapping.ProbeOk) when PRo3D.ImageMapping.StacSearchModel.isConnected stacAfter ->
+                    PRo3D.ImageMapping.StacSearchModel.remember stacAfter.serverUrl user
+                | PRo3D.ImageMapping.StacSearchMessage.Disconnect
+                | PRo3D.ImageMapping.StacSearchMessage.CancelSignIn ->
+                    (stacWorker mailbox).Disconnect()
+                // another catalog: the sign-in was for the old one
+                | PRo3D.ImageMapping.StacSearchMessage.SetServerUrl _ when stacAfter.serverUrl <> stacBefore.serverUrl ->
+                    (stacWorker mailbox).Disconnect()
+                | PRo3D.ImageMapping.StacSearchMessage.SetTimeFrom _
+                | PRo3D.ImageMapping.StacSearchMessage.SetTimeTo _
+                | PRo3D.ImageMapping.StacSearchMessage.SetIncidenceMin _
+                | PRo3D.ImageMapping.StacSearchMessage.SetIncidenceMax _
+                | PRo3D.ImageMapping.StacSearchMessage.ToggleIncludeOtherTargets ->
+                    // a changed filter searches the last point again; a filter that
+                    // does not parse waits for the next pick, which reports it
+                    match PRo3D.GIS.StacSearch.filterOf stacAfter gisApp.projectedImageList.filter with
+                    | Result.Ok filter when PRo3D.ImageMapping.StacSearchModel.isConnected stacAfter -> (stacWorker mailbox).Rerun filter
+                    | _ -> ()
+                // cleared results: the running search must not refill them
+                | PRo3D.ImageMapping.StacSearchMessage.ClearResults ->
+                    (stacWorker mailbox).Cancel()
+                | PRo3D.ImageMapping.StacSearchMessage.ConfirmClearCache ->
+                    // file deletion off the update thread; the next search downloads anew
+                    Threading.Tasks.Task.Run(fun () -> PRo3D.GIS.StacSearch.clearCache ()) |> ignore
+                // another download folder: new downloads go there, the next session
+                // starts with it; a running search would download into the old one
+                | PRo3D.ImageMapping.StacSearchMessage.SetDownloadDirectory _ when stacAfter.downloadDirectory <> stacBefore.downloadDirectory ->
+                    PRo3D.GIS.StacSearch.setDownloadRoot stacAfter.downloadDirectory
+                    PRo3D.ImageMapping.StacSearchModel.rememberDownloadDirectory stacAfter.downloadDirectory
+                    (stacWorker mailbox).Cancel()
+                | _ -> ()
+            | _ -> ()
 
             // Fly-to onto an image's projector axis. Handled here rather than in
             // ProjectedImageListApp because the camera is the Viewer's (D6).
@@ -2930,6 +3130,19 @@ module ViewerApp =
             // away from the body. An animated fly-to via the Animator is a TODO.
             let m, gisApp =
                 match msg with
+                | Gis.GisAppAction.ProjectedImageListMessage (PRo3D.ImageMapping.ProjectedImageListMessage.StacMessage (PRo3D.ImageMapping.StacSearchMessage.FlyToCandidate itemId)) ->
+                    // as FlyToImage: GisApp moved the time to the result's epoch; frame
+                    // its projector from the sidecars the check downloaded
+                    let m = Optic.set _gisApp gisApp m
+                    let path =
+                        gisApp.projectedImageList.stacSearch.candidates
+                        |> IndexList.tryFind (fun _ c -> c.itemId = itemId)
+                        |> Option.map (fun c -> PRo3D.GIS.StacSearch.localImagePath c.itemId c.assets)
+                    let m =
+                        match path |> Option.bind (flyToImagePathCamera m) with
+                        | Some view -> Optic.set _view view m
+                        | None -> m
+                    m, gisApp
                 | Gis.GisAppAction.ProjectedImageListMessage (PRo3D.ImageMapping.ProjectedImageListMessage.FlyToImage imageId) ->
                     // GisApp.update has already moved the scene time to the image's
                     // epoch; the camera must be computed from that time, because the
@@ -3040,12 +3253,61 @@ module ViewerApp =
             | ViewerAction.SaveScene _
             | ViewerAction.SaveAs _                          -> Some "scene file"
             | ViewerAction.AnnotationExportMessage _         -> Some "exporting annotations"
-            | ViewerAction.PolygonImportMessage (PolygonImportAction.ImportFiles _) -> Some "importing polygons"
+            | ViewerAction.PolygonImportMessage (PolygonImportAction.ImportFiles _) -> Some "importing polygons and points"
             | ViewerAction.DrawingMessage
                 (DrawingAction.ColorByCategoryMessage
                     ColorByCategoryAction.ResampleSurface)   -> Some "sampling surface"
+            // a downloaded STAC image is read into the library: all its channels
+            | ViewerAction.GisAppMessage
+                (Gis.GisAppAction.ProjectedImageListMessage
+                    (PRo3D.ImageMapping.ProjectedImageListMessage.StacMessage
+                        (PRo3D.ImageMapping.StacSearchMessage.FetchFinished (_, Ok _)))) -> Some "loading image"
             | _                                              -> None
         | _ -> None
+
+    /// The kernel state last checked by `withFrameKernelCheck` and its outcome. Process-wide
+    /// like the loaded kernels themselves (a new scene does not unload them).
+    let mutable private frameKernelChecked : Option<Option<CooTransformation.SPICEKernel> * bool> = None
+    let mutable private frameKernelWarningText : Option<string> = None
+
+    /// After a SPICE kernel load (top bar, scene, --scene/--defaultSpiceKernel at start):
+    /// does the frames kernel name each instrument's axes like its instrument kernel?
+    /// Where it does not, SPICE (instrument frame) falls back to PRo3D's spacecraft-based
+    /// axes for it (InstrumentProjection.imageAxes). The user is told once in a notice, and
+    /// the Projected Images panel keeps the warning while that kernel stays loaded.
+    /// Compared against the last CHECKED state rather than the previous model, so a kernel
+    /// loaded with the initial model is caught by the first update.
+    let private withFrameKernelCheck (m : Model) : Model =
+        let gis = m.scene.gisApp
+        let state = gis.spiceKernel, gis.spiceKernelLoadSuccess
+        let setWarning w (m : Model) =
+            if m.scene.gisApp.projectedImageList.frameKernelWarning = w then m
+            else m |> Optic.map _gisApp (fun g -> { g with projectedImageList = { g.projectedImageList with frameKernelWarning = w } })
+        if frameKernelChecked = Some state then
+            // same kernel; a new scene starts without the panel warning: put it back
+            setWarning frameKernelWarningText m
+        else
+            frameKernelChecked <- Some state
+            let warning =
+                // a failed load unloads nothing: whatever was loaded before still applies
+                if not gis.spiceKernelLoadSuccess then frameKernelWarningText
+                else
+                    PRo3D.SPICE.InstrumentProjection.resetAxisWarnings ()
+                    match PRo3D.SPICE.InstrumentProjection.layoutMismatches DateTime.UtcNow with
+                    | [] -> None
+                    | ms ->
+                        let names = ms |> List.map fst |> String.concat ", "
+                        let deg = ms |> List.fold (fun a (_, d) -> max a d) 0.0
+                        Some (sprintf "The loaded frames kernel names the axes of %s %.0f deg away from the instrument kernel's pixel layout (frames and instrument kernel of different versions?). SPICE (instrument frame) uses PRo3D's spacecraft-based axes for them instead; load a kernel set whose frames and instrument kernels belong together."
+                                  names deg)
+            let isNew = warning <> frameKernelWarningText || gis.spiceKernelLoadSuccess
+            frameKernelWarningText <- warning
+            let m = setWarning warning m
+            match warning with
+            | Some w when isNew ->
+                Log.warn "[SPICE] %s" w
+                m |> logScreen 12000 w
+            | _ -> m
 
     let updateInternal
         (runtime   : IRuntime)
@@ -3059,6 +3321,7 @@ module ViewerApp =
         match msg with
         | ViewerMessage msg ->
             updateViewer runtime signature sendQueue mailbox m msg
+            |> withFrameKernelCheck
         | AnewmationMessage msg ->
             //match msg with // Debugging Info
             //| Anewmation.AnimatorMessage.RealTimeTick ->

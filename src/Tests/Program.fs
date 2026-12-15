@@ -20,6 +20,7 @@ let featureTests () : Test =
         PRo3D.Tests.Section09_ViewerConfiguration.tests
         PRo3D.Tests.Section10_Grouping.tests
         PRo3D.Tests.Section12_GisView.tests
+        PRo3D.Tests.InstrumentFovTests.tests
         PRo3D.Tests.Section12_SceneBody.tests
         PRo3D.Tests.Section13_ContourMultitexturing.tests
         PRo3D.Tests.Section14_SurfaceComparison.tests
@@ -48,8 +49,10 @@ let allTests (parameters : TestUtils.TestParameters) : Test =
         ColorByCategoryPersistence.Tests.tests()
         TransformationScaling.Tests.tests()
         ColorByCategoryColor.Tests.tests()
+        ColorLegendDock.Tests.tests()
         SpiceTests.tests()
         TriangleSetTests.tests()
+        SurfacePickingTrafoTests.tests()
         BulkAnnotationRoseTest.tests()
         BulkAnnotationRoseTest.largeTests()
         OutcropTraceAttitudeTest.tests()
@@ -82,12 +85,20 @@ let allTests (parameters : TestUtils.TestParameters) : Test =
         // requires the (non-public) HERA kernels; self-skips without them
         HeraSpiceTests.tests()
 
+        // STAC image search: parsing and conventions offline; the live case needs the
+        // HERA kernels (the ops kernel HeraSpiceTests leaves loaded, so no extra swap)
+        // and a STAC catalog in PRO3D_STAC_URL, and self-skips without either
+        StacSearchTests.tests()
+        // live catalog + kernel from arguments / environment (or the console): skips without --stac-live
+        StacProjectionLiveTest.tests()
+
         // resolves its fixtures from PRO3D_TEST_DATA / --testdatasource; self-skips
         SbmtImportAlignmentTest.tests parameters
         PolygonCsvImportTests.tests()
 
         ProjectedImageMetadataTest.tests()
         ProjectedImageStackTest.tests()
+        BrightnessContrastTest.tests()
 
         // *.opc.json sidecars; the fixture-backed case self-skips without the data
         OpcSidecarTests.tests()
@@ -100,6 +111,11 @@ let allTests (parameters : TestUtils.TestParameters) : Test =
         if HeraSpiceTests.hasHera then
             DidymosProjectionSpiceTest.tests()
             InstrumentProjectionComparisonTest.tests()
+
+        // projector poses: the geometry cases need no SPICE; the consistency cases load
+        // hera_ops.tm (one more swap, hence after the comparison tests) and self-skip
+        // without kernels or coverage
+        ProjectorPoseTest.tests()
 
         // pro3d-tool verbs. Placed after the kernel-sensitive tests for the same reason
         // they are ordered above: the sun-angles case needs the plan kernel, and every
@@ -176,6 +192,12 @@ let parseArgs (args : string array) =
 
 [<EntryPoint>]
 let main args =
+    // A fake STAC catalog, not a test run: for the Image Search end to end test and for
+    // trying the feature without the real catalog (docs/StacImageSearch.md, Testing).
+    match Array.toList args with
+    | "--fake-stac" :: rest -> exit (FakeStacCatalog.runStandalone rest)
+    | _ -> ()
+
     // Fixture generation, not a test run: writes the view-plan footprint scene for
     // issue #733 and exits. Defaults into the test-data submodule, which is where
     // the committed fixture lives; see PRo3D.Resources.TestData/cases/viewplan-footprint.
@@ -347,7 +369,10 @@ let main args =
 
     // --skip-hera is consumed by HeraSpiceTests via the process command line;
     // strip it so Expecto doesn't reject it as an unknown argument.
-    let config = parseArgs (args |> Array.filter (fun a -> a <> "--skip-hera"))
+    let config = parseArgs (args |> StacProjectionLiveTest.withoutOwnArgs |> Array.filter (fun a -> a <> "--skip-hera"))
+
+    // read here, before Expecto rejects the options as unknown
+    if args |> Array.contains StacProjectionLiveTest.flag then StacProjectionLiveTest.configure args
 
     let parameters : TestUtils.TestParameters = { testDataSource = config.testDataSource }
 

@@ -706,7 +706,12 @@ type Surface = {
 
     textureLayers   : IndexList<TextureLayer>
     primaryTexture     : Option<TextureLayer>
+    /// Channel of a multi-channel (EXR) primary texture layer to show: 0 = X, 1 = Y, 2 = Z.
+    /// None = the loader's default, channel 0. RGB images (DDS/TIFF) ignore it.
+    primaryTextureLayer : Option<int>
     secondaryTexture   : Option<TextureLayer>
+    /// Channel of a multi-channel (EXR) secondary texture layer to show: 0 = X, 1 = Y, 2 = Z.
+    /// None = the loader's default, channel 0. RGB images (DDS/TIFF) ignore it.
     secondaryTextureLayer : Option<int>
     transferFunction   : TransferFunction
     opcxPath        : Option<string>
@@ -727,6 +732,11 @@ type Surface = {
     highlightAlways   : bool
     /// false draws the surface untextured: a uniform grey that only the lighting shades
     textureEnabled    : bool
+    /// shows/hides this surface's Color Map legend in the render view's legend dock
+    /// (docs/ColorLegends.md); only drawn while the transfer function is a Ramp whose
+    /// colours are on screen. Kept out of `transferFunction`, which the render path binds
+    /// whole: toggling the legend must not touch the surface's texture bindings.
+    showColorMapLegend : bool
 }
 
 module Surface =
@@ -819,6 +829,7 @@ module Surface =
                     selectedScalar        = selectedScalar
                     textureLayers         = textureLayers
                     primaryTexture        = selectedTexture
+                    primaryTextureLayer   = None
                     secondaryTexture      = None
                     secondaryTextureLayer = None
                     transferFunction      = TransferFunction.empty
@@ -839,6 +850,7 @@ module Surface =
                     highlightSelected     = true
                     highlightAlways       = false
                     textureEnabled        = true
+                    showColorMapLegend    = false
                 }
         }
 
@@ -870,6 +882,7 @@ module Surface =
             let! textureLayers   = Json.read "textureLayers"
             let! selectedTexture = Json.read "selectedTexture"
 
+            let! primaryTextureLayer = Json.readOrDefault "primaryTextureLayer" None
             let! secondaryTexture = Json.readOrDefault "secondaryTexture" None
             let! secondaryTextureLayer = Json.readOrDefault "secondaryTextureLayer" None
             let! transferFunction = Json.readOrDefault "transferFunction" TransferFunction.empty
@@ -904,6 +917,7 @@ module Surface =
             let! highlightSel         = Json.tryRead "highlightSelected"
             let! highlightAl          = Json.tryRead "highlightAlways"
             let! textureEnabled       = Json.tryRead "textureEnabled"
+            let! showColorMapLegend   = Json.tryRead "showColorMapLegend"
 
             return
                 {
@@ -928,6 +942,7 @@ module Surface =
                     selectedScalar       = selectedScalar
                     textureLayers        = textureLayers
                     primaryTexture       = selectedTexture
+                    primaryTextureLayer  = primaryTextureLayer
 
                     secondaryTexture = secondaryTexture
                     secondaryTextureLayer = secondaryTextureLayer
@@ -949,6 +964,7 @@ module Surface =
                     highlightSelected     = match highlightSel        with |Some v -> v |None -> true
                     highlightAlways       = match highlightAl         with |Some v -> v |None -> false
                     textureEnabled        = textureEnabled |> Option.defaultValue true
+                    showColorMapLegend    = showColorMapLegend |> Option.defaultValue false
                 }
         }
 
@@ -988,6 +1004,7 @@ type Surface with
             do! Json.write "selectedScalar" x.selectedScalar
             do! Json.write "textureLayers" (x.textureLayers |> IndexList.toList)
             do! Json.write "selectedTexture" x.primaryTexture
+            do! Json.write "primaryTextureLayer" x.primaryTextureLayer
 
             do! Json.write "secondaryTexture" x.secondaryTexture
             do! Json.write "secondaryTextureLayer" x.secondaryTextureLayer
@@ -1022,6 +1039,7 @@ type Surface with
             do! Json.write "highlightSelected"     x.highlightSelected
             do! Json.write "highlightAlways"       x.highlightAlways
             do! Json.write "textureEnabled"        x.textureEnabled
+            do! Json.write "showColorMapLegend"    x.showColorMapLegend
         }
 
 type Picking =

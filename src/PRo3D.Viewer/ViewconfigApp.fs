@@ -32,6 +32,8 @@ module ConfigProperties =
 
         | ToggleShowPreviewIntersectionCursor
         | SetPreviewIntersectionCursorWorldSize of Numeric.Action
+        /// swaps two tiles of the render view's color legend dock
+        | SwapColorLegends          of ColorLegendKind * ColorLegendKind
         | ToggleFillReachAuto
         | SetFillReach              of Numeric.Action
         | SetShadowBias             of Numeric.Action
@@ -69,6 +71,7 @@ module ConfigProperties =
 
         | ToggleShowPreviewIntersectionCursor -> { model with showPreviewIntersection = not model.showPreviewIntersection }
         | SetPreviewIntersectionCursorWorldSize a ->  { model with previewIntersectionWorldSize = Numeric.update model.previewIntersectionWorldSize a }
+        | SwapColorLegends (a, b) -> { model with colorLegendOrder = ColorLegendKind.swap a b model.colorLegendOrder }
         | ToggleFillReachAuto -> { model with fillReachAuto = not model.fillReachAuto }
         | SetFillReach a -> { model with fillReach = Numeric.update model.fillReach a }
         | SetShadowBias a -> { model with shadowBias = Numeric.update model.shadowBias a }

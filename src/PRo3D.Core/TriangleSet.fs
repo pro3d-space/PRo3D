@@ -73,42 +73,141 @@ module TriangleSet =
 
         result.ToArray()
 
+    /// A list of `count` default corners whose buffer can be written through
+    /// `CollectionsMarshal.AsSpan`: the object set's storage, allocated once.
+    let private cornerList (count : int) =
+        let corners = List<V3d>(count)
+        System.Runtime.InteropServices.CollectionsMarshal.SetCount(corners, count)
+        corners
 
+    /// A `TriangleSet` holding `corners` (three per triangle) as its storage, without a copy.
+    /// `TriangleSet(IEnumerable<Triangle3d>)` adds every corner to a fresh list one by one -
+    /// for a 1M-point patch that took longer than reading and triangulating it together.
+    let ofCorners (corners : List<V3d>) =
+        let set = TriangleSet()
+        set.Position3dList <- corners
+        set
+
+    /// The triangles of a patch grid, in object-set order, for `DebugKdTreesX.loadTriangles'`:
+    /// exactly what `PRo3DCSharp.ComputeIndexArray` followed by `getTriangleSet` on the
+    /// transformed positions gives, in one pass, without the index array.
+    ///
+    /// A KdTree stores triangle numbers into this set, so the order is fixed by the trees on
+    /// disk. Per quad, in row order, two triangles `(a, b, c)` and `(c, b, d)`. A quad with a NaN
+    /// corner keeps two degenerate fillers `(v0, v0, v0)` (`ComputeIndexArray` leaves its six
+    /// indices at 0), which survive unless `v0` is NaN - see `computeTriangleQuadStarts`.
+    /// Triangles with a NaN corner after `affine` are dropped, as `getTriangleSet` does.
+    ///
+    /// The corners are written straight into the set's storage, sized by a counting pass:
+    /// one allocation of the final size, no `Triangle3d` array in between.
+    let ofGrid (affine : Trafo3d) (size : V2i) (positions : V3f[]) : TriangleSet =
+        let w = size.X
+        let h = size.Y
+        let fwd = affine.Forward
+        let vertices = Array.zeroCreate<V3d> positions.Length
+        for i in 0 .. positions.Length - 1 do
+            vertices.[i] <- fwd.TransformPos(positions.[i].ToV3d())
+
+        let filler = if vertices.Length > 0 then vertices.[0] else V3d.NaN
+        let fillerSurvives = not filler.AnyNaN
+
+        let inline quadInvalid a b c d =
+            positions.[a].AnyNaN || positions.[b].AnyNaN || positions.[c].AnyNaN || positions.[d].AnyNaN
+        let inline keep (p0 : V3d) (p1 : V3d) (p2 : V3d) =
+            not (p0.AnyNaN || p1.AnyNaN || p2.AnyNaN)
+
+        let mutable count = 0
+        for y in 0 .. h - 2 do
+            for x in 0 .. w - 2 do
+                let a = y * w + x
+                let b = a + w
+                let c = a + 1
+                let d = b + 1
+                if quadInvalid a b c d then
+                    if fillerSurvives then count <- count + 2
+                else
+                    if keep vertices.[a] vertices.[b] vertices.[c] then count <- count + 1
+                    if keep vertices.[c] vertices.[b] vertices.[d] then count <- count + 1
+
+        let corners = cornerList (count * 3)
+        let out = System.Runtime.InteropServices.CollectionsMarshal.AsSpan corners
+        let mutable n = 0
+        for y in 0 .. h - 2 do
+            for x in 0 .. w - 2 do
+                let a = y * w + x
+                let b = a + w
+                let c = a + 1
+                let d = b + 1
+                if quadInvalid a b c d then
+                    if fillerSurvives then
+                        for k in 0 .. 5 do out.[n + k] <- filler
+                        n <- n + 6
+                else
+                    let pa = vertices.[a]
+                    let pb = vertices.[b]
+                    let pc = vertices.[c]
+                    let pd = vertices.[d]
+                    if keep pa pb pc then
+                        out.[n] <- pa
+                        out.[n + 1] <- pb
+                        out.[n + 2] <- pc
+                        n <- n + 3
+                    if keep pc pb pd then
+                        out.[n] <- pc
+                        out.[n + 1] <- pb
+                        out.[n + 2] <- pd
+                        n <- n + 3
+        ofCorners corners
+
+    /// Indices of the positions with a NaN component, ascending.
     let getInvalidIndices3f (positions : V3f[]) =
-        let result = System.Collections.Generic.List<int>(64)
+        let result = List<int>(64)
         for i in 0 .. positions.Length - 1 do
             if positions.[i].AnyNaN then
                 result.Add(i)
         result.ToArray()
 
+    /// Index triples into `vertices` as triangles; an incomplete trailing triple and triangles
+    /// with a NaN corner are dropped.
     let getTriangleSet (indices : int[]) (vertices : V3d[]) =
+        let triangles = indices.Length / 3
         let mutable count = 0
-        let triangles = Array.zeroCreate (indices.Length / 3)
-        let mutable i = 0
-        while i + 2 < indices.Length do
-            let t = Triangle3d(vertices.[indices.[i]], vertices.[indices.[i+1]], vertices.[indices.[i+2]])
-            if not (t.P0.AnyNaN || t.P1.AnyNaN || t.P2.AnyNaN) then
-                triangles.[count] <- t
+        for t in 0 .. triangles - 1 do
+            let i = t * 3
+            if not (vertices.[indices.[i]].AnyNaN || vertices.[indices.[i + 1]].AnyNaN || vertices.[indices.[i + 2]].AnyNaN) then
                 count <- count + 1
-            i <- i + 3
-        if count < triangles.Length then
-            Array.sub triangles 0 count |> TriangleSet
-        else
-            triangles |> TriangleSet
-
-    let getTriangleSet3f (vertices : V3f[]) =
-        let mutable count = 0
-        let triangles = Array.zeroCreate (vertices.Length / 3)
-        let mutable i = 0
-        while i + 2 < vertices.Length do
-            let p0 = vertices.[i].ToV3d()
-            let p1 = vertices.[i+1].ToV3d()
-            let p2 = vertices.[i+2].ToV3d()
+        let corners = cornerList (count * 3)
+        let out = System.Runtime.InteropServices.CollectionsMarshal.AsSpan corners
+        let mutable n = 0
+        for t in 0 .. triangles - 1 do
+            let i = t * 3
+            let p0 = vertices.[indices.[i]]
+            let p1 = vertices.[indices.[i + 1]]
+            let p2 = vertices.[indices.[i + 2]]
             if not (p0.AnyNaN || p1.AnyNaN || p2.AnyNaN) then
-                triangles.[count] <- Triangle3d(p0, p1, p2)
+                out.[n] <- p0
+                out.[n + 1] <- p1
+                out.[n + 2] <- p2
+                n <- n + 3
+        ofCorners corners
+
+    /// Consecutive vertex triples as triangles; an incomplete trailing triple and triangles
+    /// with a NaN corner are dropped.
+    let getTriangleSet3f (vertices : V3f[]) =
+        let triangles = vertices.Length / 3
+        let mutable count = 0
+        for t in 0 .. triangles - 1 do
+            let i = t * 3
+            if not (vertices.[i].AnyNaN || vertices.[i + 1].AnyNaN || vertices.[i + 2].AnyNaN) then
                 count <- count + 1
-            i <- i + 3
-        if count < triangles.Length then
-            Array.sub triangles 0 count |> TriangleSet
-        else
-            triangles |> TriangleSet
+        let corners = cornerList (count * 3)
+        let out = System.Runtime.InteropServices.CollectionsMarshal.AsSpan corners
+        let mutable n = 0
+        for t in 0 .. triangles - 1 do
+            let i = t * 3
+            if not (vertices.[i].AnyNaN || vertices.[i + 1].AnyNaN || vertices.[i + 2].AnyNaN) then
+                out.[n] <- vertices.[i].ToV3d()
+                out.[n + 1] <- vertices.[i + 1].ToV3d()
+                out.[n + 2] <- vertices.[i + 2].ToV3d()
+                n <- n + 3
+        ofCorners corners

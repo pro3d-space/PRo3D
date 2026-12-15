@@ -191,33 +191,6 @@ module AreaComparison =
 
 
 
-    let createColorLegend (area : AdaptiveAreaSelection) =
-        let attributes =
-            [        
-                "display"               => "block"; 
-                "width"                 => "55px"; 
-                "height"                => "75%"; 
-                "preserveAspectRatio"   => "xMidYMid meet"; 
-                "viewBox"               => "0 0 5% 100%" 
-                "style"                 => "position:absolute; left: 0%; top: 25%"
-                "pointer-events"        => "None"
-            ] |> AttributeMap.ofList
-
-        let create (colorLegend : AdaptiveFalseColorsModel) = 
-            Incremental.Svg.svg attributes 
-                                (PRo3D.FalseColorLegendApp.Draw.createFalseColorLegendBasics 
-                                    "ScalarLegend" colorLegend)
-        
-        let legend = 
-            AVal.map (fun stats -> 
-                              match stats with
-                              | AdaptiveSome (stats : AdaptiveVertexStatistics) -> 
-                                  create stats.colorLegend
-                              | _ -> 
-                                  div [] []
-            ) area.statistics
-        Incremental.div ([] |> AttributeMap.ofList) (AList.ofAValSingle legend)
-        
     let sgDifference (area : AdaptiveAreaSelection) =
         adaptive {
             let! stats   = area.statistics
@@ -415,8 +388,13 @@ module AreaComparison =
                 let legendRange = Range1d.FromMinAndSize (minDistance, floatRange)
                 let fromColor = C4b(0.0, 1.0, 0.1)
                 let toColor   = C4b(1.0, 0.0, 0.1)
+                // a legend closed in the legend dock stays closed when the statistics are recomputed
+                let legendVisible =
+                    area.statistics
+                    |> Option.map (fun s -> s.colorLegend.useFalseColors)
+                    |> Option.defaultValue true
                 let legend = {FalseColorsModel.initDefinedScalarsLegend 
-                                legendRange with useFalseColors = true}
+                                legendRange with useFalseColors = legendVisible}
                 let legend = {legend with interval = {legend.interval with value = (floatRange * 0.1)}
                                           lowerColor      = {legend.lowerColor with c = fromColor}
                                           upperColor      = {legend.upperColor with c = toColor}}
