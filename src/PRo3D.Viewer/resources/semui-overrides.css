@@ -153,8 +153,116 @@
     background: var(--topbar-bg-raised);
 }
 
-/* items built with Html.Layout.horizontal (Reference System, Direct Tool Mode, the
-   scene name) are `ui table`s, which Semantic paints white with dark text */
+/* The scene name (TopMenu.scenepath) is the one item of the main row that gives way:
+   Semantic's menu items never shrink (flex: 0 0 auto), so a long file name used to push the
+   row wider than the window - the page scrolled sideways and the name left the view. Now it
+   shrinks and ends in an ellipsis; its tooltip has the whole path. */
+.pro3d-topbar .ui.menu .item.pro3d-scene-item {
+    flex: 0 1 auto;
+    min-width: 0;
+}
+
+.pro3d-scene-name {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+}
+
+.pro3d-scene-name > * {
+    flex-shrink: 0;
+}
+
+.pro3d-scene-name > .pro3d-scene-name-text {
+    flex-shrink: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* Memory diagnostics chip (TopMenu.memoryChip, docs/MemoryStatus.md): short in the row,
+   the details in a panel that opens on hover - CSS only, so it opens while the server is
+   frozen too. Never shrinks: the scene name gives way first. */
+.pro3d-topbar .ui.menu .item.pro3d-memory {
+    flex: 0 0 auto;
+    margin-left: auto;
+    position: relative;
+    gap: 4px;
+    cursor: default;
+    color: var(--topbar-text-dim);
+    font-family: "Roboto Mono", monospace;
+    font-size: 12px;
+    white-space: nowrap;
+}
+
+/* the number follows the chip's colour (dim, hover, amber): without this, the bar-wide
+   `.item > span` rule paints it bright and only the icon would turn amber */
+.pro3d-topbar .ui.menu .item.pro3d-memory > span {
+    color: inherit;
+}
+
+.pro3d-topbar .ui.menu .item.pro3d-memory > .icon {
+    margin: 0;
+    opacity: 0.8;
+}
+
+.pro3d-topbar .ui.menu .item.pro3d-memory:hover {
+    background: rgba(255, 255, 255, 0.06);
+    color: #ffffff;
+}
+
+/* over the KdTree budget: the eviction cannot keep up, or one tree alone is bigger */
+.pro3d-topbar .ui.menu .item.pro3d-memory.over {
+    color: #e3b341;
+}
+
+.pro3d-memory-details {
+    display: none;
+    position: absolute;
+    top: 100%;
+    right: 0;
+    z-index: 30001;
+    padding: 8px 10px;
+    background: var(--topbar-bg-raised);
+    color: var(--topbar-text);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 4px;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.55);
+    font-size: 12px;
+}
+
+.pro3d-memory:hover > .pro3d-memory-details {
+    display: block;
+}
+
+.pro3d-memory-details table {
+    border-collapse: collapse;
+}
+
+/* labels in the UI font and dimmed, values bright in the mono font, right-aligned */
+.pro3d-memory-details td {
+    padding: 2px 6px;
+    white-space: nowrap;
+    font-family: Lato, "Helvetica Neue", Arial, Helvetica, sans-serif;
+    color: var(--topbar-text-dim);
+    text-align: left;
+}
+
+.pro3d-memory-details td + td {
+    font-family: "Roboto Mono", monospace;
+    color: var(--topbar-text);
+    text-align: right;
+}
+
+/* a section heading is one cell spanning both columns */
+.pro3d-memory-details tr.section td {
+    padding-top: 8px;
+    color: var(--topbar-text);
+    font-weight: bold;
+}
+
+/* items built with Html.Layout.horizontal (Reference System, Direct Tool Mode) are
+   `ui table`s, which Semantic paints white with dark text */
 .pro3d-topbar table.ui.table,
 .pro3d-topbar table.ui.table td,
 .pro3d-topbar table.ui.table tr {

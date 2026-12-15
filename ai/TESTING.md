@@ -138,6 +138,10 @@ is the shape to copy.
   thread holds the app lock, so it is how a spec observes a stall *and* how it proves the
   user was told (`watchBusy` in `box-selection.spec.ts`). Every slow operation must be
   labelled ([CONVENTIONS.md](CONVENTIONS.md#long-running-operations-always-tell-the-user-busy-indicator)).
+- **The memory readout is off in specs.** `launchPro3d` passes `-nomemory`, because its
+  numbers change every 2 s and would keep `settled` from settling and show up in docs
+  screenshots. A spec that needs it passes `MEMORY_READOUT` in `extraArgs`
+  (`memory-status.spec.ts`); `GET /memory` answers either way (docs/MemoryStatus.md).
 - **A quiet log is not an idle app.** `awaitIdle` waits for the log to stop growing, but a
   first ray into a patch loads its KdTree for seconds without logging. Poll for the
   expected *result* instead.

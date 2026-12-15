@@ -14,3 +14,5 @@ release folds them into `PRODUCT_RELEASE_NOTES.md`.
   and an empty list (docs/Build-Deploy-System.md).
 
 ## Pending
+
+- Memory: **a short chip in the top bar shows the process size; hovering it lists the loaded KdTrees and their size against the budget and the managed heap**, updated every 2 s and also while a cold KdTree load blocks the window; `-nomemory` turns it off. Top bar: **a long scene file name is cut with an ellipsis** (tooltip: the whole path) instead of pushing the scene name out of view (docs/MemoryStatus.md)

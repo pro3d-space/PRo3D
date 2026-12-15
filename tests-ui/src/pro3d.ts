@@ -150,6 +150,10 @@ function waitForHttp(url: string, timeoutMs: number): Promise<void> {
     });
 }
 
+/** Pass in `extraArgs` to keep the memory readout on (docs/MemoryStatus.md); every other
+ *  launch gets `-nomemory`. Not a PRo3D flag - `launchPro3d` removes it. */
+export const MEMORY_READOUT = "+memory-readout";
+
 /** Launch PRo3D.Viewer in --server mode (no Aardium) and wait until it serves.
  *  `sceneOverride` replaces PRO3D_SCENE, for specs that generate their own scene;
  *  `env` adds environment variables for this launch (e.g. PRO3D_LAYOUT_DIR);
@@ -184,13 +188,20 @@ export async function launchPro3d(
         path.join(logDir, `pro3d-${new Date().toISOString().replace(/[:.]/g, "-")}.log`)
     );
 
+    // The memory readout's numbers change every couple of seconds, which would keep
+    // `settled` (two near-identical frames) from settling and put moving numbers into the
+    // docs screenshots - so it is off unless a spec asks for it with MEMORY_READOUT.
+    const wantsMemory = (extraArgs ?? []).includes(MEMORY_READOUT);
+    const appArgs = (extraArgs ?? []).filter((a) => a !== MEMORY_READOUT);
+    if (!wantsMemory) appArgs.push("-nomemory");
+
     const port = config.port ?? (await freePort());
     const proc = spawn(
         config.exe,
         (withScene
             ? ["--server", "--port", String(port), "--scene", scene]
             : ["--server", "--port", String(port)]
-        ).concat(extraArgs ?? []),
+        ).concat(appArgs),
         {
             cwd: path.dirname(config.exe),
             env: { ...process.env, ...(env ?? {}) },

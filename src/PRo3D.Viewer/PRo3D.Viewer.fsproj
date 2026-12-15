@@ -67,6 +67,7 @@
     <Compile Include="Viewer-Model.fs" />
     <Compile Include="Viewer-Model.g.fs" />
     <Compile Include="Busy.fs" />
+    <Compile Include="MemoryStatus.fs" />
     <Compile Include="ProvenanceApp.fs" />
     <Compile Include="InitialViewerModel.fs" />
     <Compile Include="Bookmarks.fs" />

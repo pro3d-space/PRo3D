@@ -1316,30 +1316,46 @@ module Gui =
             
         let style' = "color: white; font-family: Roboto Mono"
 
-        let scenepath (m:AdaptiveModel) = 
-            Incremental.div (AttributeMap.Empty) (
+        /// The scene's file name, right-aligned in the main row: the one item of the row that
+        /// gives way. A long name is cut with an ellipsis (the whole path is its tooltip)
+        /// instead of pushing the row wider than the window - it used to scroll the whole
+        /// page sideways and take the scene name out of view below ~1400 px.
+        let scenepath (m:AdaptiveModel) =
+            Incremental.div (AttributeMap.ofList [clazz "pro3d-scene-name"]) (
                 alist {
                     let! scenePath = m.scene.scenePath
-                    let icon = 
-                        match scenePath with
-                        | Some p -> 
-                            i [clazz "large folder icon" ; clientEvent "onclick" (Electron.showItemInFolder p)] [] 
+                    match scenePath with
+                    | Some p ->
+                        yield
+                            i [clazz "large folder icon" ; clientEvent "onclick" (Electron.showItemInFolder p)] []
                             |> UI.wrapToolTip DataPosition.Bottom "open folder"
-                        | None -> div [] []  
-                          
-                    let scenePath = AVal.bindOption m.scene.scenePath "" (fun sp -> AVal.constant sp)
-                    yield  div [] [                     
-                        Html.Layout.boxH [ icon ]
-                        Html.Layout.boxH [ 
-                            Incremental.text (
-                                scenePath 
-                                |> AVal.map(fun x -> 
-                                    if x.IsEmpty() then "*new scene" else Path.GetFileName x)
-                            )                                     
-                        ]
-                    ]
-                }        
-        )
+                        yield span [clazz "pro3d-scene-name-text"; attribute "title" p] [text (Path.GetFileName p)]
+                    | None ->
+                        yield span [clazz "pro3d-scene-name-text"] [text "*new scene"]
+                }
+            )
+
+        /// Memory diagnostics, folded into a short chip left of the scene name: the process
+        /// size, and on hover a panel with what the picking caches hold against their budget
+        /// and the managed heap. More diagnostics go into that panel, not onto the screen.
+        ///
+        /// Client side for the same reason as `busyOverlay`: the caches are not model state,
+        /// and the numbers matter most while a cold load blocks the update thread - the boot
+        /// script polls `/memory`, and the panel opens on CSS :hover, so both keep working
+        /// while the server is frozen. See docs/MemoryStatus.md.
+        ///
+        /// `None` with `-nomemory`: then nothing is emitted at all, and the scene name keeps
+        /// the right edge. Read when the page is built, after `Program.fs` applied the flag.
+        let memoryChip () : Option<DomNode<'msg>> =
+            if not Config.memoryStatus then None
+            else
+                onBoot "startMemoryStatus('__ID__');" (
+                    div [clazz "item topmenu pro3d-memory"] [
+                        i [clazz "microchip icon"] []
+                        span [clazz "pro3d-memory-short"] [text "…"]
+                        div [clazz "pro3d-memory-details"] []
+                    ])
+                |> Some
             
         /// How the hint lines below name the gesture that runs the active tool. Direct
         /// Tool Mode puts the tool on a plain left click, so the modifier must drop out
@@ -1628,11 +1644,14 @@ module Gui =
                     yield (menu m)
                     for t in (topMenuItems m) do
                         yield div [clazz "item topmenu"] [t]
-                    // scene name pinned to the right edge of the main row
-                    // (`margin-left:auto` on the flex `.ui.menu`)
-                    yield div [clazz "item topmenu"; style "margin-left:auto"] [
-                        Html.Layout.horizontal [ scenepath m ]
-                    ]
+                    // memory chip and scene name pinned to the right edge of the main row
+                    // (`margin-left:auto` on the first of them, in the flex `.ui.menu`)
+                    match memoryChip () with
+                    | Some chip ->
+                        yield chip
+                        yield div [clazz "item topmenu pro3d-scene-item"] [ scenepath m ]
+                    | None ->
+                        yield div [clazz "item topmenu pro3d-scene-item"; style "margin-left:auto"] [ scenepath m ]
                 ]
                 secondaryToolbarRow m
             ]

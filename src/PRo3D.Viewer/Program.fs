@@ -248,6 +248,12 @@ let main argv =
                 | _ -> Log.warn "[StartupArgs] -busyms needs a non-negative number, ignoring"
             | None -> ()
 
+        // The memory chip is on by default; -nomemory leaves it out of the page, with its
+        // polling (the UI tests do, so the changing numbers stay out of their screenshots).
+        // See docs/MemoryStatus.md.
+        if argv |> Array.contains "-nomemory" then
+            Config.memoryStatus <- false
+
         // main app
         //use form = new Form(Width = 1280, Height = 800)
         let cts = new CancellationTokenSource()
@@ -412,6 +418,12 @@ let main argv =
                 // input (docs/Activity.md). Lock-free like /busy; /busy stays the pill's source.
                 http.route "/activity" >=> http.mimeType "application/json" >=> http.request (fun _ ->
                     http.ok (Activity.toJson ()))
+
+                // What the picking caches and the process hold, for the memory readout
+                // (docs/MemoryStatus.md). Outside app.lock like /busy: a snapshot of the KdTree
+                // store and two counters, so it keeps answering during a blocking load.
+                http.route "/memory" >=> http.mimeType "application/json" >=> http.request (fun _ ->
+                    http.ok (MemoryStatus.toJson ()))
 
                 // Image catalog thumbnails, downloaded with the session's sign-in
                 // (StacSearch.overviewPath). Only listed results' overviews; anything
