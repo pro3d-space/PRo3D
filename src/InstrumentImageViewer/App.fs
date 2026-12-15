@@ -26,6 +26,11 @@ module App =
             | Scaled -> "without pure black / white"
             | Output -> "after levels, without pure black / white"
 
+        let tooltip = function
+            | Raw    -> "Raw: input levels 0–255, y-axis scaled to the tallest bin. Shows the true distribution, including clipped pure black / white."
+            | Scaled -> "Scaled: input levels 0–255, y-axis ignores pure black (0) and white (255) when scaling. Same as Raw, but scaled for better visibility."
+            | Output -> "Output: levels after the black / white point mapping, i.e. what is displayed. Y-axis ignores 0 and 255."
+        
         /// next (+1) or previous (-1) mode, wrapping around
         let step (d : int) (mode : HistogramMode) =
             let i = Array.findIndex ((=) mode) all
@@ -284,6 +289,7 @@ module App =
                     clazz "ui mini inverted basic icon button"
                     style "margin: 0; padding: 4px 6px;"
                     onClick (fun _ -> StepHistogramMode d)
+                    attribute "title" (if d < 0 then "Previous histogram mode" else "Next histogram mode")
                 ] [ i [clazz (icon + " icon")] [] ]
 
             let countsAttributes =
@@ -317,7 +323,7 @@ module App =
                     var x = e.clientX - r.left;
                     var bin = Math.min(c.length - 1, Math.max(0, Math.floor(x / r.width * c.length)));
                     var share = total > 0 ? ' (' + (100 * c[bin] / total).toFixed(2) + ' %)' : '';
-                    tip.textContent = 'Level ' + bin + ': ' + c[bin].toLocaleString('en-US') + ' px' + share;
+                    tip.textContent = ' ' + bin + ': ' + c[bin].toLocaleString('en-US') + ' px' + share;
                     tip.style.display = 'block';
                     tip.style.left = (x > r.width / 2 ? x - tip.offsetWidth - 8 : x + 8) + 'px';
 
@@ -333,22 +339,35 @@ module App =
                 });
             """
 
-            onBoot injectLevelsCss (div [style "position: relative; user-select: none;"] [
+            onBoot injectLevelsCss (div [style "position: relative; user-select: none; padding-left: 18px;"] [
 
-                // header: title left, mode switcher right
-                div [style "display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;"] [
-                    text "Input levels"
+                // header: mode switcher in the top right corner
+
+                div [style "display: flex; justify-content: flex-end; align-items: center; margin-bottom: 4px;"] [
                     div [style "display: flex; align-items: center; gap: 6px;"] [
                         arrowButton "chevron left" -1
-                        div [style "min-width: 52px; text-align: center; font-weight: bold;"] [
-                            Incremental.text (m.histogramMode |> AVal.map HistogramMode.name)
-                        ]
+                        Incremental.div
+                            (AttributeMap.ofAMap (amap {
+                                yield style "min-width: 52px; text-align: center; font-weight: bold; cursor: help;"
+                                let! mode = m.histogramMode
+                                yield attribute "title" (HistogramMode.tooltip mode)
+                            }))
+                            (AList.ofList [
+                                Incremental.text (m.histogramMode |> AVal.map HistogramMode.name)
+                            ])
                         arrowButton "chevron right" 1
                     ]
                 ]
 
                 onBoot hoverScript (
                     Incremental.div countsAttributes (AList.ofList [
+
+                        // y-axis label, rotated to read bottom-to-top, centred on the histogram
+                        div [style "position: absolute; left: -24px; top: 0; width: 16px; height: 120px; display: flex; align-items: center; justify-content: center; pointer-events: none;"] [
+                            span [style "writing-mode: vertical-rl; transform: rotate(180deg); white-space: nowrap;"] [
+                                text "Frequencies"
+                            ]
+                        ]
 
                         // highlight of the hovered bin
                         div [clazz "hist-marker"; style "display: none; position: absolute; top: 0; height: 120px; background: rgba(178, 217, 2, 0.35); pointer-events: none;"] []
@@ -369,6 +388,7 @@ module App =
                         ]
                     ])
                 )
+
  
                 // one slider, two handles
                 div [style "position: relative; height: 4px;"] [
@@ -438,7 +458,7 @@ module App =
 
                 // histogram + black/white handles (replaces the two sliders)
                 accordionHist
-                    "Levels"
+                    "Histogram"
                     "chart bar"
                     true
                     [clazz "item"; style "margin-top: 10px;"]

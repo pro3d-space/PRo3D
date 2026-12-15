@@ -57,13 +57,11 @@ module GreyscaleSource =
         |> Seq.filter (String.IsNullOrWhiteSpace >> not)
         |> List.ofSeq
 
-    /// A JSON descriptor (e.g. "x.tif.json") is resolved to the image file it references:
-    /// every string in it is tried as a path (absolute, or relative to the JSON's folder),
-    /// TIFFs first.
     let private resolveJson (path : string) : Result<string, string> =
         let jsonPath = Path.GetFullPath path
         let directory = Path.GetDirectoryName jsonPath
         let strings = try jsonStrings jsonPath with _ -> []
+
 
         let candidates =
             strings
@@ -79,14 +77,22 @@ module GreyscaleSource =
             )
             |> List.distinct
 
-        match candidates |> List.tryFind isTiffFile, candidates with
-        | Some image, _
-        | None, image :: _ ->
+        // sidecar convention: "x.png.json" describes "x.png"
+        let sibling =
+            if jsonPath.EndsWith(".json", StringComparison.OrdinalIgnoreCase) then
+                let s = jsonPath.Substring(0, jsonPath.Length - ".json".Length)
+                if File.Exists s then Some s else None
+            else None
+
+        match candidates |> List.tryFind isTiffFile, candidates, sibling with
+        | Some image, _, _
+        | None, image :: _, _
+        | None, [], Some image ->
             Log.line "greyscale: %s -> image %s" jsonPath image
             Result.Ok image
-        | None, [] ->
+        | None, [], None ->
             Result.Error (
-                sprintf "%s is JSON and none of its values is an existing file. Values: %s"
+                sprintf "%s is JSON, none of its values is an existing file and there is no sibling image. Values: %s"
                     jsonPath (String.Join(" | ", strings)))
 
     /// Returns the actual image path and its kind; JSON is followed once.
@@ -121,27 +127,27 @@ module GreyscaleSource =
     let private loadByteImage (path : string) : Result<GreyscaleSourceImage, string> =
         let image = PixImage<byte>(path)
 
-        if image.ChannelCount <> 1 then
-            Result.Error (sprintf "Not a single-channel greyscale image (%d channels): %s" image.ChannelCount path)
-        else
-            let width, height = image.Size.X, image.Size.Y
-            let volume = image.Volume
+        //if image.ChannelCount <> 1 then
+        //    Result.Error (sprintf "Not a single-channel greyscale image (%d channels): %s" image.ChannelCount path)
+        //else
+        let width, height = image.Size.X, image.Size.Y
+        let volume = image.Volume
 
-            let pixels =
-                // a freshly decoded single-channel image is dense and row-major: take its array as is
-                if volume.Origin = 0L && volume.DX = 1L && volume.DY = int64 width
-                   && volume.Data.LongLength = int64 width * int64 height then
-                    volume.Data
-                else
-                    let data = Array.zeroCreate<byte> (width * height)
-                    let channel = image.GetChannel(0L)
-                    for y in 0 .. height - 1 do
-                        let row = y * width
-                        for x in 0 .. width - 1 do
-                            data.[row + x] <- channel.[x, y]
-                    data
+        let pixels =
+            // a freshly decoded single-channel image is dense and row-major: take its array as is
+            if volume.Origin = 0L && volume.DX = 1L && volume.DY = int64 width
+                && volume.Data.LongLength = int64 width * int64 height then
+                volume.Data
+            else
+                let data = Array.zeroCreate<byte> (width * height)
+                let channel = image.GetChannel(0L)
+                for y in 0 .. height - 1 do
+                    let row = y * width
+                    for x in 0 .. width - 1 do
+                        data.[row + x] <- channel.[x, y]
+                data
 
-            Result.Ok { width = width; height = height; pixels = Bytes pixels; rangeMin = 0.0; rangeMax = 255.0 }
+        Result.Ok { width = width; height = height; pixels = Bytes pixels; rangeMin = 0.0; rangeMax = 255.0 }
 
     /// Opens the TIFF once: layout check and (for >8 bit) pixel read share the handle.
     let private loadTiff (path : string) : Result<GreyscaleSourceImage, string> =
