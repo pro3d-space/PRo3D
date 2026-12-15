@@ -116,7 +116,18 @@ module DebugKdTreesX =
 
     let loadTriangles (kd : LazyKdTree) =
         
-        loadTriangles' kd.affine kd.objectSetPath 
+        loadTriangles' kd.affine kd.objectSetPath
+
+    /// The lazy KdTree store's contents (`stats`).
+    type KdTreeStoreStats = {
+        /// trees loaded and held
+        loaded      : int
+        /// trees whose load is in progress
+        loading     : int
+        /// estimated bytes of the loaded trees (what the budget counts)
+        bytes       : int64
+        budgetBytes : int64
+    }
 
     /// Lazy KdTrees with their triangles, loaded once per file for the whole process (#874).
     /// The callers' `HashMap` caches are copies threaded through by value: the hover pick
@@ -227,6 +238,26 @@ module DebugKdTreesX =
 
     /// The number of loaded lazy KdTrees in the store.
     let loadedCount () = loadedLazyKdTrees.Count
+
+    /// What the store holds right now, for the memory readout (docs/MemoryStatus.md).
+    /// `loading` are entries whose load has not finished yet (their size is still 0).
+    /// A snapshot of the concurrent dictionary that never waits for a load or an eviction:
+    /// loads run outside any lock and `evict` takes `evictLock`, not the dictionary's;
+    /// `ToArray` holds the dictionary's own bucket locks only for the copy. The memory chip
+    /// polls this from an HTTP thread while the update thread may be blocked. O(n) in the
+    /// loaded trees.
+    let stats () : KdTreeStoreStats =
+        let mutable loaded = 0
+        let mutable loading = 0
+        let mutable bytes = 0L
+        for e in loadedLazyKdTrees.ToArray() do
+            let b = e.Value.Bytes
+            if b > 0L then
+                loaded <- loaded + 1
+                bytes <- bytes + b
+            else
+                loading <- loading + 1
+        { loaded = loaded; loading = loading; bytes = bytes; budgetBytes = budgetBytes }
 
     /// Lazy trees come from the process-wide store above and are not added to `cache`, so that
     /// dropping them from the store frees them; `cache` is passed through for the callers.

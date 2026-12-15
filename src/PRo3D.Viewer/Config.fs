@@ -21,3 +21,8 @@ module Config =
   /// milliseconds. 0 disables it (and the polling) entirely: `-nobusy`.
   /// See docs/BusyIndicator.md.
   let mutable busyIndicatorMilliseconds = 400
+
+  /// Show the memory diagnostics chip in the top bar (process size; on hover the picking
+  /// caches and the managed heap). `-nomemory` leaves it out of the page, and with it the
+  /// polling. See docs/MemoryStatus.md.
+  let mutable memoryStatus = true

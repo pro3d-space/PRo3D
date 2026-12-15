@@ -90,6 +90,104 @@ function startBusyIndicator(id, thresholdMs) {
 	}, 200);
 }
 
+// --- memory diagnostics chip -----------------------------------------------------------
+//
+// A short chip in the top bar, left of the scene name: the process size, and on hover
+// (CSS :hover, semui-overrides.css) a panel with the details - the picking caches against
+// their budget, the managed heap. Polled from /memory, which, like /busy, takes no lock:
+// the numbers matter most while a cold KdTree load blocks the update thread, and neither
+// the polling nor the hover needs the server. See docs/MemoryStatus.md.
+//
+// The panel is a list of rows (`rows` below), so a new diagnostic is one more row - the
+// chip itself stays this short.
+
+function startMemoryStatus(id) {
+	var el = document.getElementById(id);
+	if (!el) { return; }
+	var short = el.querySelector('.pro3d-memory-short');
+	var details = el.querySelector('.pro3d-memory-details');
+
+	var MB = 1024 * 1024, GB = 1024 * MB;
+	var mb = function (b) { return Math.round(b / MB); };
+	var gb = function (b) { return (b / GB).toFixed(1); };
+
+	// [label, value] per row; a row with a null value is a section heading
+	var rows = function (s) {
+		var kd = s.kdtree;
+		var pct = kd.budget > 0 ? Math.round(100 * kd.bytes / kd.budget) : 0;
+		return [
+			['Process (working set)', gb(s.process) + ' GB'],
+			['Managed heap', gb(s.heap) + ' GB'],
+			['Picking', null],
+			['KdTrees loaded', kd.loaded + (kd.loading > 0 ? '  (+' + kd.loading + ' loading)' : '')],
+			['KdTree memory', mb(kd.bytes) + ' / ' + mb(kd.budget) + ' MB  (' + pct + '%)']
+		];
+	};
+
+	var render = function (list) {
+		var table = document.createElement('table');
+		list.forEach(function (r) {
+			var tr = document.createElement('tr');
+			var a = document.createElement('td');
+			a.textContent = r[0];
+			if (r[1] === null) {
+				tr.className = 'section';
+				a.colSpan = 2;
+				tr.appendChild(a);
+			} else {
+				var b = document.createElement('td');
+				b.textContent = r[1];
+				tr.appendChild(a);
+				tr.appendChild(b);
+			}
+			table.appendChild(tr);
+		});
+		details.replaceChildren(table);
+	};
+
+	// one request at a time, as for /busy; the DOM is only touched when something changed,
+	// so an idle chip costs nothing
+	var inFlight = false;
+	var last = null;
+	var canTimeout = typeof AbortSignal !== 'undefined' && !!AbortSignal.timeout;
+	var timer = null;
+
+	var poll = function () {
+		// the top bar can be rebuilt (a layout switch); a chip that left the page stops
+		// polling, and the new one runs its own boot script
+		if (!el.isConnected) { clearInterval(timer); return; }
+		if (inFlight) { return; }
+		inFlight = true;
+		var opts = { cache: 'no-store' };
+		if (canTimeout) { opts.signal = AbortSignal.timeout(2000); }
+		fetch('/memory', opts)
+			.then(function (r) { return r.json(); })
+			.then(function (s) {
+				var list = rows(s);
+				var key = JSON.stringify(list);
+				if (key !== last) {
+					last = key;
+					short.textContent = gb(s.process) + ' GB';
+					render(list);
+					// over the budget: the eviction cannot keep up, or one tree alone is bigger
+					el.classList.toggle('over', s.kdtree.bytes > s.kdtree.budget);
+				}
+			})
+			// no answer (shutting down, or gone): say so instead of leaving the last numbers
+			// up as if they were live; never throw
+			.catch(function () {
+				if (last === 'none') { return; }
+				last = 'none';
+				short.textContent = '–';
+				el.classList.remove('over');
+				render([['No data from PRo3D', '–']]);
+			})
+			.then(function () { inFlight = false; });
+	};
+	poll();
+	timer = setInterval(poll, 2000);
+}
+
 // --- Ctrl shortcuts ----------------------------------------------------------------
 //
 // Every page body has an onkeydown that asks this whether to send a Ctrl+Z/Y/S to the

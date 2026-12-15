@@ -39,7 +39,7 @@ Loaded trees are also dropped so that memory stays bounded; a dropped tree is lo
 | unused for this long | 10 minutes | `PRO3D_KDTREE_IDLE_MINUTES` |
 | all loaded trees together over this (estimated: triangles plus the tree file's size); the least recently used go first | 2048 MB | `PRO3D_KDTREE_BUDGET_MB` |
 
-The tree just loaded is always kept, even if it alone is over the budget. The log says when trees are dropped (`[KdTree] dropped …`).
+The tree just loaded is always kept, even if it alone is over the budget. The log says when trees are dropped (`[KdTree] dropped …`). The memory chip in the top bar shows the loaded trees and their size against the budget live, on hover ([MemoryStatus.md](MemoryStatus.md)).
 
 ### What a load costs
 

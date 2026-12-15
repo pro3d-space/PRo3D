@@ -242,6 +242,12 @@ let tests (parameters : TestUtils.TestParameters) =
                 let _ = load b
                 DebugKdTreesX.evictLoaded ()
                 Expect.equal (DebugKdTreesX.loadedCount ()) 2 "nothing is dropped within the budget"
+                // the memory readout's numbers (docs/MemoryStatus.md): both counted, with sizes
+                let s = DebugKdTreesX.stats ()
+                Expect.equal s.loaded 2 "stats counts both loaded trees"
+                Expect.equal s.loading 0 "no load in progress"
+                Expect.isGreaterThan s.bytes 0L "stats sums the loaded trees' sizes"
+                Expect.equal s.budgetBytes budget "stats reports the budget"
                 Expect.isTrue (obj.ReferenceEquals(load a, a2)) "a used tree is kept"
 
                 // idle: dropped
@@ -249,6 +255,7 @@ let tests (parameters : TestUtils.TestParameters) =
                 System.Threading.Thread.Sleep 10
                 DebugKdTreesX.evictLoaded ()
                 Expect.equal (DebugKdTreesX.loadedCount ()) 0 "idle trees are dropped"
+                Expect.equal (DebugKdTreesX.stats ()).bytes 0L "dropped trees no longer count"
                 Expect.isFalse (obj.ReferenceEquals(load a, a2)) "a dropped tree loads again"
             finally
                 DebugKdTreesX.budgetBytes <- budget
