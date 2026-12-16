@@ -5,6 +5,11 @@ open Adaptify
 
 open Aardvark.Base
 
+type ImageStatistics = {
+    mean   : float
+    median : float
+}
+
 type HistogramMode =
     | Raw       // y-scale from all bins (pure black / white included)
     | Scaled    // y-scale from bins 1..254 (pure black / white cut off at the top)
@@ -94,6 +99,7 @@ type Model = {
     imageWidth : int
     imageHeight : int
     histogramMode : HistogramMode
+    imageStatistics : Option<ImageStatistics>
 }
 
 type Action =

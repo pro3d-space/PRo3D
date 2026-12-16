@@ -7,10 +7,6 @@ open Aardvark.Base
 open BitMiracle.LibTiff.Classic
 open Aardvark.Opc.Model
 
-
-// --- mostly Claude ---
-
-
 module GreyscaleSource =
 
     type private FileKind = TiffFile | JsonFile | OtherFile
@@ -159,9 +155,9 @@ module GreyscaleSource =
                 let samplesPerPixel = tif.GetFieldDefaulted(TiffTag.SAMPLESPERPIXEL).[0].ToInt()
                 let bitsPerSample = tif.GetFieldDefaulted(TiffTag.BITSPERSAMPLE).[0].ToInt()
 
-                if samplesPerPixel <> 1 then
-                    Some (Result.Error (sprintf "Not a single-channel greyscale image (%d samples per pixel): %s" samplesPerPixel path))
-                elif bitsPerSample > 8 then
+                //if samplesPerPixel <> 1 then
+                //    Some (Result.Error (sprintf "Not a single-channel greyscale image (%d samples per pixel): %s" samplesPerPixel path))
+                if bitsPerSample > 8 then
                     TiffBandReader.readTiffBandAsFloat tif 0
                     |> Result.map (fun (w, h, raw) -> rawFloatImage path w h raw)
                     |> Some

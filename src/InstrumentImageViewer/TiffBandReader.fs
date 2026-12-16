@@ -10,6 +10,30 @@ open BitMiracle.LibTiff.Classic
 /// Lives before MbiLoader.fs in the .fsproj so both MbiLoader and TiffLoader can use it.
 module TiffBandReader =
 
+    /// `bits` bits from bit position `bitPos`, MSB first (TIFF order for packed samples).
+    let private readBits (buffer : byte[]) (bitPos : int64) (bits : int) : uint64 =
+        let mutable v = 0UL
+        let mutable pos = bitPos
+        let mutable remaining = bits
+        while remaining > 0 do
+            let bitInByte = int (pos &&& 7L)
+            let avail = 8 - bitInByte
+            let take = min avail remaining
+            let chunk = (uint64 buffer.[int (pos >>> 3)] >>> (avail - take)) &&& ((1UL <<< take) - 1UL)
+            v <- (v <<< take) ||| chunk
+            pos <- pos + int64 take
+            remaining <- remaining - take
+        v
+
+    let private readPackedSampleAsFloat (sampleFormat : int) (bits : int) (buffer : byte[]) (bitPos : int64) =
+        let v = readBits buffer bitPos bits
+        if sampleFormat = int SampleFormat.UINT then
+            float v
+        elif sampleFormat = int SampleFormat.INT then
+            if (v >>> (bits - 1)) &&& 1UL = 1UL then float (int64 v - (1L <<< bits)) else float v  // sign-extend
+        else
+            failwithf "Packed %d-bit samples with SAMPLEFORMAT=%d are not supported." bits sampleFormat
+
     let private readSampleAsFloat
         (sampleFormat : int)
         (bitsPerSample : int)
@@ -63,6 +87,16 @@ module TiffBandReader =
 
             BitConverter.ToDouble(buffer, offset)
 
+        | format, 16 when format = int SampleFormat.IEEEFP ->
+            float (float32 (BitConverter.ToHalf(buffer, offset)))      // .NET 5+
+
+        | format, 24 when format = int SampleFormat.UINT ->
+            float (int buffer.[offset] ||| (int buffer.[offset + 1] <<< 8) ||| (int buffer.[offset + 2] <<< 16))
+
+        | format, 24 when format = int SampleFormat.INT ->
+            let u = int buffer.[offset] ||| (int buffer.[offset + 1] <<< 8) ||| (int buffer.[offset + 2] <<< 16)
+            float ((u <<< 8) >>> 8)                                     // arithmetic shift sign-extends
+
         | _ ->
             failwithf
                 "Unsupported TIFF SAMPLEFORMAT=%d BITSPERSAMPLE=%d."
@@ -98,91 +132,101 @@ module TiffBandReader =
                     tif.GetFieldDefaulted(TiffTag.PLANARCONFIG).[0]
                         .ToInt()
 
-                if
-                    channelIndex < 0 ||
-                    channelIndex >= samplesPerPixel
-                then
-                    Result.Error (
-                        sprintf
-                            "Requested TIFF channel %d, but the valid range is 0..%d."
-                            channelIndex
-                            (samplesPerPixel - 1)
-                    )
+                let packed = bitsPerSample % 8 <> 0
 
-                elif bitsPerSample % 8 <> 0 then
-                    Result.Error (
-                        sprintf
-                            "Packed TIFF samples with %d bits per sample are not supported."
-                            bitsPerSample
-                    )
+                // PHOTOMETRIC has no default, so GetField can return null
+                let minIsWhite =
+                    match tif.GetField(TiffTag.PHOTOMETRIC) with
+                    | null -> false
+                    | f -> f.[0].ToInt() = int Photometric.MINISWHITE
 
-                elif
-                    planarConfig <> int PlanarConfig.CONTIG &&
-                    planarConfig <> int PlanarConfig.SEPARATE
-                then
-                    Result.Error (
-                        sprintf
-                            "Unsupported TIFF PLANARCONFIG=%d."
-                            planarConfig
-                    )
-
+                if bitsPerSample < 1 || bitsPerSample > 32 && packed then
+                    Result.Error (sprintf "Unsupported bit depth %d." bitsPerSample)
                 else
-                    let bytesPerSample =
-                        bitsPerSample / 8
 
-                    let scanline =
-                        Array.zeroCreate<byte> (tif.ScanlineSize())
-
-                    let values =
-                        Array.zeroCreate<float> (width * height)
-
-                    for row in 0 .. height - 1 do
-                        let samplePlane =
-                            if planarConfig = int PlanarConfig.SEPARATE then
-                                int16 channelIndex
-                            else
-                                0s
-
-                        if not (
-                            tif.ReadScanline(
-                                scanline,
-                                row,
-                                samplePlane
-                            )
-                        ) then
-                            failwithf
-                                "Could not read TIFF scanline %d for channel %d."
-                                row
+                    if
+                        channelIndex < 0 ||
+                        channelIndex >= samplesPerPixel
+                    then
+                        Result.Error (
+                            sprintf
+                                "Requested TIFF channel %d, but the valid range is 0..%d."
                                 channelIndex
+                                (samplesPerPixel - 1)
+                        )
 
-                        for column in 0 .. width - 1 do
-                            let sampleOffset =
+                    //elif bitsPerSample % 8 <> 0 then
+                    //    Result.Error (
+                    //        sprintf
+                    //            "Packed TIFF samples with %d bits per sample are not supported."
+                    //            bitsPerSample
+                    //    )
+
+                    elif
+                        planarConfig <> int PlanarConfig.CONTIG &&
+                        planarConfig <> int PlanarConfig.SEPARATE
+                    then
+                        Result.Error (
+                            sprintf
+                                "Unsupported TIFF PLANARCONFIG=%d."
+                                planarConfig
+                        )
+
+                    else
+                        let bytesPerSample =
+                            bitsPerSample / 8
+
+                        let scanline =
+                            Array.zeroCreate<byte> (tif.ScanlineSize())
+
+                        let values =
+                            Array.zeroCreate<float> (width * height)
+
+                        for row in 0 .. height - 1 do
+                            let samplePlane =
                                 if planarConfig = int PlanarConfig.SEPARATE then
-                                    column * bytesPerSample
+                                    int16 channelIndex
                                 else
-                                    (
-                                        column * samplesPerPixel +
-                                        channelIndex
-                                    ) * bytesPerSample
+                                    0s
 
-                            let pixelIndex =
-                                row * width + column
+                            if not (
+                                tif.ReadScanline(
+                                    scanline,
+                                    row,
+                                    samplePlane
+                                )
+                            ) then
+                                failwithf
+                                    "Could not read TIFF scanline %d for channel %d."
+                                    row
+                                    channelIndex
 
-                            values.[pixelIndex] <-
-                                readSampleAsFloat
-                                    sampleFormat
-                                    bitsPerSample
-                                    scanline
-                                    sampleOffset
+                            for column in 0 .. width - 1 do
+                                let sampleIndex =
+                                    if planarConfig = int PlanarConfig.SEPARATE then column
+                                    else column * samplesPerPixel + channelIndex
 
-                    Result.Ok (
-                        width,
-                        height,
-                        values
-                    )
+                                let v =
+                                    if packed then
+                                        readPackedSampleAsFloat sampleFormat bitsPerSample scanline (int64 sampleIndex * int64 bitsPerSample)
+                                    else
+                                        readSampleAsFloat sampleFormat bitsPerSample scanline (sampleIndex * bytesPerSample)
 
-        with error ->
-            Result.Error error.Message
+                                values.[row * width + column] <-
+                                    if minIsWhite && sampleFormat = int SampleFormat.UINT
+                                    then float ((1UL <<< bitsPerSample) - 1UL) - v
+                                    else v
+                                     
+                        let average = Array.average values
+
+                        Result.Ok (
+                            width,
+                            height,
+                            values
+                        )
+
+            with error ->
+                Result.Error error.Message
 
 
     let tryReadTiffBandAsFloat
@@ -225,8 +269,7 @@ module BandValueRange =
     /// Pixels at or below this count as background (empty sky, masked areas).
     /// Same value as MinimumObjectSignal.init.signal, which the RGB composite uses for its
     /// foreground mask. For integer DN data it only excludes zeros.
-    let backgroundThreshold = 0.002
-
+    let backgroundThreshold = 0.000
     /// Below this many foreground samples the image is treated as having no distinct target.
     let private minForegroundSamples = 100
 
@@ -274,10 +317,10 @@ module BandValueRange =
             let stretchSource =
                 if foreground.Length >= minForegroundSamples then foreground else finite
 
-            let displayMin, displayMax =
-                let lo = percentile stretchSource clipFraction
-                let hi = percentile stretchSource (1.0 - clipFraction)
-                if hi > lo then lo, hi else dataMin, dataMax
+            let displayMin, displayMax = dataMin, dataMax
+                //let lo = percentile stretchSource clipFraction
+                //let hi = percentile stretchSource (1.0 - clipFraction)
+                //if hi > lo then lo, hi else dataMin, dataMax
 
             Log.line
                 "value range: data [%g, %g], foreground %.1f%% of pixels, median %g, stretch [%g, %g]"
