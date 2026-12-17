@@ -112,7 +112,7 @@ let tests (parameters : TestUtils.TestParameters) =
         // resolve was dropped from the map while still selected, and the next render crashed.
         test "an area survives an update whose surfaces do not resolve" {
             let update m msg =
-                ComparisonApp.update m SurfaceModel.initial ReferenceSystem.initial HashMap.empty HashMap.empty msg |> fst
+                ComparisonApp.update m SurfaceModel.initial ReferenceSystem.initial SurfacePlacement.none HashMap.empty HashMap.empty msg |> fst
             let m =
                 [ AddSelectionArea Fixture.areaLocation
                   SelectSurface1 "not loaded 1"

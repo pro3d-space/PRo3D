@@ -33,6 +33,24 @@ module Init =
       }
 
 
+/// Where the viewer places the surfaces besides their transformation: the SPICE frame
+/// each is bound to (GIS surface bindings) and the observer. The comparison places its
+/// vertices and casts its rays with it, so it compares the surfaces where they are drawn
+/// and picked (Viewer: `updateComparison`).
+type SurfacePlacement =
+    {
+        observed : SurfaceId -> Option<PRo3D.Base.Gis.SpiceReferenceSystem>
+        observer : Option<PRo3D.Base.Gis.ObserverSystem>
+    }
+
+module SurfacePlacement =
+    /// No SPICE binding: the surface transformation alone.
+    let none = { observed = (fun _ -> None); observer = None }
+
+    /// Surface (OPC) space to world, as rendered and picked.
+    let trafo (p : SurfacePlacement) (surface : PRo3D.Core.Surface.Surface) (refSystem : ReferenceSystem) =
+        SurfaceIntersection.surfaceTrafo surface refSystem (p.observed surface.guid) p.observer
+
 module ComparisonUtils =
     let noSelection = "-None-"
 
@@ -47,12 +65,6 @@ module ComparisonUtils =
          if surfacesWithName.Count > 0 then
              surfacesWithName |> HashMap.keys |> HashSet.toList |> List.tryHead
          else None
-
-    let almostFullTrafo surface refSystem=
-         let incompleteTrafo = SurfaceTransformations.fullTrafo' surface None None refSystem
-         let sc = surface.scaling.value
-         let t = surface.preTransform
-         Trafo3d.Scale(sc) * (t * incompleteTrafo)
 
     let toggleVisible (surfaceId1   : option<System.Guid>) 
                       (surfaceId2   : option<System.Guid>)
@@ -84,14 +96,14 @@ module ComparisonUtils =
 
     let mutable cache = HashMap.Empty
     let calculateRayHit (fromLocation : V3d) (direction : V3d)
-                        surfaceModel refSystem surfaceFilter = 
+                        surfaceModel refSystem (placement : SurfacePlacement) surfaceFilter = 
 
     
         let ray = new Ray3d (fromLocation, direction)
         let intersected = SurfaceIntersection.doKdTreeIntersection surfaceModel 
                                                                    refSystem 
-                                                                   (constF None)
-                                                                   None
+                                                                   placement.observed
+                                                                   placement.observer
                                                                    (FastRay3d(ray)) 
                                                                    surfaceFilter 
                                                                    cache

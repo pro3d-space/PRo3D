@@ -427,6 +427,9 @@ module ViewerApp =
                 m.scene.comparisonApp
                 m.scene.surfacesModel
                 m.scene.referenceSystem
+                // the SPICE placement the surfaces are drawn and picked with
+                { observed = Gis.GisApp.getSpiceReferenceSystem m.scene.gisApp
+                  observer = Gis.GisApp.getObserverSystem m.scene.gisApp }
                 (m.drawing.annotations.flat |> Leaf.toAnnotations)
                 bookmarks
                 msg
@@ -3253,6 +3256,11 @@ module ViewerApp =
             | ViewerAction.SaveScene _
             | ViewerAction.SaveAs _                          -> Some "scene file"
             | ViewerAction.AnnotationExportMessage _         -> Some "exporting annotations"
+            // computed in ComparisonApp.update, on this thread: KdTree walks and up to
+            // 16 000 rays, seconds to minutes on large models (docs/SurfaceComparison.md)
+            | ViewerAction.ComparisonMessage Comparison.ComparisonAction.UpdateAreaMeasurements
+            | ViewerAction.ComparisonMessage Comparison.ComparisonAction.UpdateCoordinateSystemMeasurements
+            | ViewerAction.ComparisonMessage Comparison.ComparisonAction.UpdateAnnotationMeasurements -> Some "comparing surfaces"
             | ViewerAction.PolygonImportMessage (PolygonImportAction.ImportFiles _) -> Some "importing polygons and points"
             | ViewerAction.DrawingMessage
                 (DrawingAction.ColorByCategoryMessage

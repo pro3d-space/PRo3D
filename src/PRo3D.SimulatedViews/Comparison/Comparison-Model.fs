@@ -146,8 +146,6 @@ type AreaSelection = {
     highResolution : bool
     visible    : bool
     surfaceTrafo   : Trafo3d
-    verticesSurf1 : IndexList<V3d>
-    verticesSurf2 : IndexList<V3d>
     statistics : option<VertexStatistics>
 } with
     static member ToJson (x:AreaSelection) =
@@ -179,8 +177,6 @@ type AreaSelection = {
                     highResolution = highResolution
                     visible = visible
                     surfaceTrafo = Trafo3d.Identity
-                    verticesSurf1 = IndexList.empty
-                    verticesSurf2 = IndexList.empty
                     statistics = None
                 }
         }

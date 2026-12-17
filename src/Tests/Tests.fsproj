@@ -118,6 +118,7 @@
     <Compile Include="SlowProfileExportTest.fs" />
     <Compile Include="BoulderStatisticsExportTest.fs" />
     <Compile Include="SurfaceComparisonTest.fs" />
+    <Compile Include="SurfaceComparisonBenchmark.fs" />
     <Compile Include="BrokenAnnotationSaveTest.fs" />
     <Compile Include="SurfaceEffectBenchmark.fs" />
     <Compile Include="MapProjectionBenchmark.fs" />

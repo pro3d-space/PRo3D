@@ -25,99 +25,71 @@ open OpcViewer.Base.KdTrees
 
 module AreaComparison =
 
-    /// All triangle positions of a level-0 tree in world space. Hierarchical kd-trees nest
-    /// sub-trees that carry their own `Trafo` (sub-tree local -> parent); both those and the
-    /// surface trafo have to be applied, or the positions land in some sub-tree's local frame.
-    let getPositions (level0Tree : Level0KdTree) areaBox (surfaceTrafo : Trafo3d) =
-        let rec toPositionsList (toWorld : Trafo3d) (objectSet : IIntersectableObjectSet) = 
+    /// The triangle positions of a level-0 tree, in world space, that lie inside `sphere`.
+    /// Hierarchical kd-trees nest sub-trees that carry their own `Trafo` (sub-tree local ->
+    /// parent); both those and the surface trafo have to be applied, or the positions land
+    /// in some sub-tree's local frame. Filtered while walking, into one array: a leaf holds
+    /// millions of triangles, and collecting all of them (as lists, before filtering) took
+    /// the viewer past 10 GB for one area.
+    let getPositions (level0Tree : Level0KdTree) (areaBox : Box3d) (sphere : Sphere3d) (surfaceTrafo : Trafo3d) =
+        let result = System.Collections.Generic.List<V3d>()
+        let r2 = sphere.Radius * sphere.Radius
+        let addAll (m : M44d) (positions : seq<V3d>) =
+            for p in positions do
+                let w = m.TransformPos p
+                if Vec.distanceSquared w sphere.Center < r2 then result.Add w
+        let rec walk (toWorld : Trafo3d) (objectSet : IIntersectableObjectSet) =
             match objectSet with
-            | :? Aardvark.Geometry.TriangleSet as triangleSet -> 
-                let m = toWorld.Forward
-                triangleSet.Position3dList
-                |> Seq.map (fun p -> m.TransformPos p)
-                |> List.ofSeq
-                |> Some
+            | :? Aardvark.Geometry.TriangleSet as triangleSet ->
+                addAll toWorld.Forward triangleSet.Position3dList
             | :? Aardvark.Geometry.KdTreeSet as kdTreeSet ->
-                kdTreeSet.ConcreteKdTreeList 
-                |> List.ofSeq
-                |> List.choose (fun t ->
+                for t in kdTreeSet.ConcreteKdTreeList do
                     let childToWorld = t.Trafo * toWorld
                     if t.KdIntersectionTree.BoundingBox3d.Transformed(childToWorld).Intersects areaBox then
-                        toPositionsList childToWorld t.KdIntersectionTree.ObjectSet
-                    else None)
-                |> List.concat
-                |> Some
+                        walk childToWorld t.KdIntersectionTree.ObjectSet
             | _ ->
                 Log.warn "[Comparison] Unknown Object Set Type"
-                None
 
         match level0Tree with
-        | Aardvark.VRVis.Opc.KdTrees.InCoreKdTree kd -> 
-            kd.kdTree.KdIntersectionTree.ObjectSet |> toPositionsList (kd.kdTree.Trafo * surfaceTrafo)
-        | Aardvark.VRVis.Opc.KdTrees.LazyKdTree kd ->       
+        | Aardvark.VRVis.Opc.KdTrees.InCoreKdTree kd ->
+            walk (kd.kdTree.Trafo * surfaceTrafo) kd.kdTree.KdIntersectionTree.ObjectSet
+        | Aardvark.VRVis.Opc.KdTrees.LazyKdTree kd ->
             match kd.kdTree with
-            | Some tree -> 
-                tree.KdIntersectionTree.ObjectSet |> toPositionsList (tree.Trafo * surfaceTrafo)
-            | None -> 
+            | Some tree -> walk (tree.Trafo * surfaceTrafo) tree.KdIntersectionTree.ObjectSet
+            | None ->
                 let triangles = DebugKdTreesX.loadTriangles kd
-                let m = surfaceTrafo.Forward
-                triangles.Position3dList |> Seq.map (fun p -> m.TransformPos p) |> List.ofSeq |> Some
+                addAll surfaceTrafo.Forward triangles.Position3dList
+        result.ToArray()
 
+    /// The surface's vertices inside the area's sphere, in world space.
     let getSurfaceVerticesIn  (kdTree : HashMap<Box3d,KdTrees.Level0KdTree>)
                               (surfaceTrafo : Trafo3d)
-                              (area : AreaSelection) =
-        
-
+                              (area : AreaSelection) : array<V3d> =
         let areaBox = Box3d.FromCenterAndSize (area.location, V3d(area.radius))
-        //let areaBoxModelCS = areaBox.Transformed(surfaceTrafo.Backward)
-        //get bbs that are hit
-        let treesIntersectingArea =
-             kdTree
-             |> HashMap.toList
-             |> List.filter(fun ((x : Box3d), tree) -> 
-                              x.Transformed(surfaceTrafo).Intersects areaBox    
-                           )
+        let sphere = Sphere3d(area.location, area.radius)
+        kdTree
+        |> HashMap.toArray
+        |> Array.collect (fun (box, tree) ->
+            if box.Transformed(surfaceTrafo).Intersects areaBox then getPositions tree areaBox sphere surfaceTrafo
+            else [||])
 
-        let positions = 
-            treesIntersectingArea
-              |> List.map (fun (box, tree) -> getPositions tree areaBox surfaceTrafo)
-              |> List.filter (fun t -> t.IsSome)
-              |> List.map (fun t -> t.Value)
-
-        let dist = area.radius
-
-        let findVerticesInSphere (positions : list<V3d>) =
-            let positions = positions |> List.filter (fun p -> area.location.Distance p < dist)
-            positions
-
-        //let findVerticesInBox (triangles : TriangleSet) =
-        //    let lst : List<V3d> = List.ofSeq triangles.Position3dList
-        //    let lst = lst |> List.filter (fun p -> areaBoxModelCS.Contains p)
-        //    lst
-              
-        let vertices = positions
-                          |> List.map findVerticesInSphere
-
-        let vertices = 
-            match vertices with
-            | [] -> []
-            | _ ->
-                vertices
-                   |> List.reduce List.append 
-                    
-        vertices
-
-    let autoRotate (area : AreaSelection) =
-        let plane = PlaneFitting.planeFit(area.verticesSurf1 |> IndexList.toList)       
-        //let box = Box3d.FromCenterAndSize (area.location, area.dimensions)
-        //let normal = plane.Normal
-        //let foo = plane.
-        //{area with rotation = rotation}
-        //box.Transformed rotation
-        area
+    /// At most `n` of `xs`, evenly spread: the distance statistics of an area need a
+    /// sample, not every vertex -- each one costs two to four ray casts. One random element
+    /// of each of `n` equal stretches (stratified): a fixed stride could line up with the
+    /// rows of a patch's vertex grid and sample a few columns only. Seeded, so the same
+    /// area gives the same statistics.
+    let thinTo (n : int) (xs : array<'a>) =
+        if xs.Length <= n then xs
+        else
+            let rnd = System.Random(xs.Length)
+            let len = int64 xs.Length
+            Array.init n (fun i ->
+                let lo = int64 i * len / int64 n
+                let hi = int64 (i + 1) * len / int64 n   // > lo, as len > n
+                xs.[int (lo + int64 (rnd.NextDouble() * float (hi - lo)))])
 
     let calculateVertices (surface : Surface) (sgSurface : SgSurface)
-                          (referenceSystem : ReferenceSystem) (area : AreaSelection) =
+                          (referenceSystem : ReferenceSystem) (placement : SurfacePlacement) (area : AreaSelection) =
         let picking = sgSurface.picking
         let kdTrees =
             match picking with
@@ -126,13 +98,11 @@ module AreaComparison =
             | KdTree   tree -> 
                 if tree.IsEmpty then None 
                 else Some tree
-        let trafo = SurfaceTransformations.fullTrafo' surface None None referenceSystem
+        // the trafo the surface is drawn and picked with (preTransform included): the
+        // area is picked on screen, so the vertices must be placed the same way
+        let trafo = SurfacePlacement.trafo placement surface referenceSystem
         let vertices = kdTrees |> Option.map (fun trees -> getSurfaceVerticesIn trees trafo area)
-        let vertices =
-            match vertices with
-            | Some v -> v |> IndexList.ofList
-            | None -> IndexList.empty
-        vertices
+        vertices |> Option.defaultValue [||]
         
     module Instancing = 
       //let cylinder = IndexedGeometryPrimitives.Cylinder.solidCylinder V3d.OOO V3d.OOI 1.0 1.0 1.0 16 C4b.White
@@ -223,16 +193,21 @@ module AreaComparison =
                             (surface2 : Surface) (sgSurface2 : SgSurface) 
                             (surfaceModel : SurfaceModel) (geometryType : DistanceMode)
                             (pointSizeFactor : float)
-                            (referenceSystem : ReferenceSystem) (area : AreaSelection) =
-        let area = 
-            {area with verticesSurf1 = calculateVertices surface1 sgSurface1 referenceSystem area}
-        let area = 
-            {area with verticesSurf2 = calculateVertices surface2 sgSurface2 referenceSystem area}
+                            (referenceSystem : ReferenceSystem) (placement : SurfacePlacement) (area : AreaSelection) =
+        let phase = System.Diagnostics.Stopwatch.StartNew()
+        // the surfaces' vertices inside the area, world space: millions on a fine model,
+        // so only for this computation (not kept in the model)
+        let vertices1 = calculateVertices surface1 sgSurface1 referenceSystem placement area
+        Log.line "[Comparison] %s: %d vertices of %s in %.1f s" area.label vertices1.Length surface1.name phase.Elapsed.TotalSeconds
+        phase.Restart()
+        let vertices2 = calculateVertices surface2 sgSurface2 referenceSystem placement area
+        Log.line "[Comparison] %s: %d vertices of %s in %.1f s" area.label vertices2.Length surface2.name phase.Elapsed.TotalSeconds
+        phase.Restart()
         
-        match area.verticesSurf1.IsEmptyOrNull (), area.verticesSurf2.IsEmptyOrNull () with
+        match Array.isEmpty vertices1, Array.isEmpty vertices2 with
         | false, false ->
-            let vertices1 = area.verticesSurf1 |> IndexList.toList
-            let vertices2 = area.verticesSurf2 |> IndexList.toList
+            // the vertices that get rays: every vertex of a large area is hours of ray casting
+            let maxRays = 4000
 
             let biggerList, smallerList = 
                 if vertices1.Length > vertices2.Length then 
@@ -253,8 +228,8 @@ module AreaComparison =
             let sendRay ray surfFilter =
                 let hitInfo, c = SurfaceIntersection.doKdTreeIntersection surfaceModel 
                                                                            referenceSystem 
-                                                                           (constF None)
-                                                                           None
+                                                                           placement.observed
+                                                                           placement.observer
                                                                            (FastRay3d(ray)) 
                                                                            surfFilter 
                                                                            cache
@@ -265,7 +240,10 @@ module AreaComparison =
             // Rays start at the centre of both surfaces together: for a local patch compared
             // against a global model, the patch's own centre lies on the surface and every ray
             // would run tangentially.
-            let sphericalRayOrigin = Box3d(sgSurface1.globalBB, sgSurface2.globalBB).Center
+            // (globalBB is in surface space: placed like the vertices)
+            let sphericalRayOrigin =
+                Box3d(sgSurface1.globalBB.Transformed(SurfacePlacement.trafo placement surface1 referenceSystem),
+                      sgSurface2.globalBB.Transformed(SurfacePlacement.trafo placement surface2 referenceSystem)).Center
 
             let calcDistanceRound (localPoint : V3d) =
                 let raysFrom : V3d = sphericalRayOrigin
@@ -289,7 +267,7 @@ module AreaComparison =
             // One plane per area (fitting it per vertex made this quadratic), on the denser
             // surface: a coarse model has only a few vertices in a small area, and a plane
             // through 3-4 points can come out nearly tangent to the terrain.
-            let fittedPlane = lazy (PlaneFitting.planeFit biggerList)
+            let fittedPlane = lazy (PlaneFitting.planeFit (biggerList |> thinTo 20000 |> Array.toList))
 
             let calcDistanceFlat (localPoint : V3d) =
                 let direction = fittedPlane.Value.Normal
@@ -343,15 +321,19 @@ module AreaComparison =
                 | _ ->
                     calcDistanceFlat localPoint
 
+            Log.line "[Comparison] %s: plane in %.1f s" area.label phase.Elapsed.TotalSeconds
+            phase.Restart()
             let indexedDistances =
                 match area.highResolution with
                 | false ->
+                    let smallerList = smallerList |> thinTo maxRays |> Array.toList
                     smallerList 
                       |> List.map calcDistance
                       |> List.zip [0..(smallerList.Length - 1)]
                       |> List.filter (fun (i, x) -> x.IsSome)
                       |> List.map (fun (i,x) -> (i, x.Value))
                 | true -> 
+                    let biggerList = biggerList |> thinTo (4 * maxRays) |> Array.toList
                     biggerList 
                       |> List.map calcDistance
                       |> List.zip [0..(biggerList.Length - 1)]
@@ -361,6 +343,7 @@ module AreaComparison =
             //let distances =
             //    indexedDistances |> List.map snd
 
+            Log.line "[Comparison] %s: %d distances in %.1f s" area.label (List.length indexedDistances) phase.Elapsed.TotalSeconds
             if indexedDistances.IsEmptyOrNull () then 
                 Log.warn "[Comparison] Could not calculate any distances."
                 area
@@ -405,8 +388,6 @@ module AreaComparison =
                     if vertices1.Length > vertices2.Length then 
                         noOutliersPoints |> List.map snd else noOutliersPoints |> List.map fst 
                                         
-                let trafo1 = SurfaceTransformations.fullTrafo' surface1 None None referenceSystem
-                let trafo2 = SurfaceTransformations.fullTrafo' surface2 None None referenceSystem
                 let scaleTrafo = Trafo3d.Scale (area.radius * pointSizeFactor)
                 let trafo1 = scaleTrafo //* (surface1.preTransform * trafo1)
                 let trafo2 = scaleTrafo //* (surface2.preTransform * trafo2)
