@@ -103,7 +103,17 @@ module App =
         source = None
         histogramMode = HistogramMode.Scaled
         imageStatistics = None
+        sourceImageKind = SourceImageKind.GreyscaleImage
+        bandCount = None
     }
+
+    let private isPlainRgbImagePath (path : string) =
+        match Path.GetExtension(path).ToLowerInvariant() with
+        | ".png"
+        | ".jpg"
+        | ".jpeg"
+        | ".webp" -> true
+        | _ -> false
 
     let update (m : Model) (msg : Action) : Model =
         match msg with
@@ -122,18 +132,27 @@ module App =
         | LoadImage path ->
             let fullPath = Path.GetFullPath path
 
-            match GreyscaleSource.tryLoad fullPath with
+            let classification =
+                if isPlainRgbImagePath fullPath then Result.Ok (SourceImageKind.PlainRgbImage, None)
+                else GreyscaleSource.tryClassify fullPath
+
+            match classification with
             | Result.Error error ->
-                Log.warn "Could not load greyscale image: %s" error
+                Log.warn "Could not determine the image kind of %s: %s" fullPath error
                 m
 
-            | Result.Ok source ->
+            | Result.Ok (kind, bandCount) when kind <> SourceImageKind.GreyscaleImage ->
+                // RGB and multispectral images: no pixels are loaded, the UI shows placeholders
+                Log.warn "%A image recognized (%s bands): %s. Showing placeholder controls."
+                    kind (bandCount |> Option.map string |> Option.defaultValue "unknown number of") fullPath
                 {
                     m with
+                        sourceImageKind = kind
+                        bandCount = bandCount
                         sourceImagePath = Some fullPath
-                        source = Some source
-                        imageWidth = source.width
-                        imageHeight = source.height
+                        source = None
+                        imageWidth = 0
+                        imageHeight = 0
                         imageStatistics = Metadata.tryLoadStatistics fullPath
                         image =
                             Some {
@@ -146,9 +165,38 @@ module App =
                                 texture = fullPath
                             }
                 }
+
+            | Result.Ok (_, bandCount) ->
+                match GreyscaleSource.tryLoad fullPath with
+                | Result.Error error ->
+                    Log.warn "Could not load greyscale image: %s" error
+                    m
+
+                | Result.Ok source ->
+                    {
+                        m with
+                            sourceImageKind = SourceImageKind.GreyscaleImage
+                            bandCount = bandCount
+                            sourceImagePath = Some fullPath
+                            source = Some source
+                            imageWidth = source.width
+                            imageHeight = source.height
+                            imageStatistics = Metadata.tryLoadStatistics fullPath
+                            image =
+                                Some {
+                                    colorMap = m.colormap
+                                    useFalseColor = false
+                                    defaultMinValues = [ 0.0 ]
+                                    defaultMaxValues = [ 255.0 ]
+                                    inputMinValue = m.blackPoint
+                                    inputMaxValue = m.whitePoint
+                                    texture = fullPath
+                                }
+                    }
         | SetViewportSize size -> { m with viewportSize = size }
         | StepHistogramMode d ->
             { m with histogramMode = HistogramMode.step d m.histogramMode }
+        | SetSourceImageKind kind -> { m with sourceImageKind = kind }
         | Nop -> m
 
     // ------------------------------------------------------------------
@@ -571,6 +619,225 @@ module App =
                 ]
             )
 
+        // ------------------------------------------------------------------
+        // Visibility by the kind of the imported image.
+        // ------------------------------------------------------------------
+        let onlyForKind (kind : SourceImageKind) (node : DomNode<Action>) =
+            Incremental.div
+                AttributeMap.empty
+                (alist {
+                    let! current = m.sourceImageKind
+                    if current = kind then
+                        yield node
+                })
+
+        let onlyForGreyscaleImage = onlyForKind SourceImageKind.GreyscaleImage
+        let onlyForPlainRGBImage  = onlyForKind SourceImageKind.PlainRgbImage
+        let onlyForMultispectral  = onlyForKind SourceImageKind.Multispectral
+
+        // ------------------------------------------------------------------
+        // RGB placeholders: same layout as the RGB panels of the full image
+        // mapping app, but empty and without any events. Every control is
+        // disabled and the content ignores the mouse; only the accordion
+        // titles still open and close.
+        // ------------------------------------------------------------------
+        let placeholderStyle = "opacity: 0.45; pointer-events: none; user-select: none;"
+
+        let placeholderNoteFor (what : string) =
+            div [style "font-size: 11px; color: #aaa; padding: 4px 5px;"] [
+                text (sprintf "Not available for %s yet." what)
+            ]
+
+        let placeholderNote = placeholderNoteFor "RGB images"
+
+        let placeholderControl (withSlider : bool) =
+            div [style "display: flex; align-items: center; gap: 6px;"] [
+                if withSlider then
+                    input [
+                        attribute "type" "range"
+                        attribute "disabled" "disabled"
+                        attribute "tabindex" "-1"
+                        style "flex: 1;"
+                    ]
+                input [
+                    attribute "type" "text"
+                    attribute "disabled" "disabled"
+                    attribute "tabindex" "-1"
+                    attribute "value" ""
+                    style "width: 60px;"
+                ]
+            ]
+
+        let placeholderRows (rows : list<string * bool>) =
+            Html.table [
+                for label, withSlider in rows do
+                    Html.row label [ placeholderControl withSlider ]
+            ]
+
+        let placeholderResetButton =
+            div [style "display: flex; justify-content: flex-end; padding: 5px;"] [
+                button [
+                    clazz "ui tiny inverted disabled button"
+                    attribute "type" "button"
+                    attribute "disabled" "disabled"
+                    attribute "tabindex" "-1"
+                ] [ text "Reset" ]
+            ]
+
+        let placeholderPanel (withReset : bool) (body : list<DomNode<Action>>) =
+            div [style placeholderStyle] [
+                if withReset then yield placeholderResetButton
+                yield! body
+            ]
+
+        let rgbHighlightsShadowsPlaceholder =
+            accordionHist "Highlights and Shadows" "sliders horizontal" false
+                [clazz "item"; style "margin-top: 10px;"]
+                [
+                    placeholderNote
+                    placeholderPanel true [
+                        div [style "font-weight: bold; margin-bottom: 6px;"] [ text "Highlights" ]
+                        placeholderRows [ "Amount:", true; "Tone:", true; "Radius:", true ]
+                        div [style "font-weight: bold; margin-bottom: 6px;"] [ text "Shadows" ]
+                        placeholderRows [ "Amount:", true; "Tone:", true; "Radius:", true ]
+                    ]
+                ]
+
+        let rgbAdjustmentsPlaceholder =
+            accordionHist "Adjustments" "sliders horizontal" false
+                [clazz "item"; style "margin-top: 10px;"]
+                [
+                    placeholderNote
+                    placeholderPanel true [
+                        placeholderRows [
+                            "Color (Saturation):", true
+                            "Brightness:", true
+                            "Midtone Contrast:", true
+                            "Black Clip:", false
+                            "White Clip:", false
+                        ]
+                    ]
+                ]
+
+        let rgbHistogramPlaceholder =
+            accordionHist "RGB Histogram" "sliders horizontal" false
+                [clazz "item"; style "margin-top: 10px;"]
+                [
+                    placeholderNote
+                    placeholderPanel false [
+                        div [style "font-size: 11px; color: #aaa; margin-bottom: 4px;"] [
+                            text "Original image RGB channel histograms"
+                        ]
+                        div [style "height: 120px; border-left: 1px solid #aaa; border-bottom: 1px solid #aaa;"] []
+                        div [style "display: flex; justify-content: space-between; font-size: 11px; color: #aaa;"] [
+                            span [] [ text "0" ]
+                            span [] [ text "255" ]
+                        ]
+                    ]
+                ]
+
+        // ------------------------------------------------------------------
+        // Multispectral placeholders: the onlyForMultispectral panels of the
+        // full image mapping app (mode selector, band ratio expressions,
+        // spectral analysis, the two buttons and the band table), empty and
+        // without any events.
+        // ------------------------------------------------------------------
+        let msInfo =
+            div [style "font-size: 11px; color: #aaa; padding: 4px 5px;"] [
+                Incremental.text (
+                    m.bandCount |> AVal.map (function
+                        | Some n -> sprintf "Multispectral image with %d bands. Not available yet." n
+                        | None   -> "Multispectral image (NetCDF / HDF5). Not available yet."))
+            ]
+
+        let placeholderCheckbox (label : string) (isChecked : bool) =
+            span [style "display: inline-flex; align-items: center; gap: 6px; margin-right: 12px;"] [
+                input [
+                    attribute "type" "checkbox"
+                    attribute "disabled" "disabled"
+                    attribute "tabindex" "-1"
+                    if isChecked then attribute "checked" "checked"
+                ]
+                text label
+            ]
+
+        let placeholderExpressionRow (label : string) =
+            div [style "display: flex; align-items: center; gap: 6px; margin-bottom: 6px;"] [
+                span [style "width: 20px;"] [ text label ]
+                input [
+                    attribute "type" "text"
+                    attribute "disabled" "disabled"
+                    attribute "tabindex" "-1"
+                    attribute "placeholder" "e.g. B6/B4"
+                    style "flex: 1; font-family: monospace;"
+                ]
+                select [
+                    attribute "disabled" "disabled"
+                    attribute "tabindex" "-1"
+                    style "width: 25px; font-family: monospace;"
+                ] [ option [attribute "value" ""] [ text "" ] ]
+            ]
+
+        let placeholderButton (label : string) =
+            div [style ("display: flex; justify-content: flex-end; padding: 5px; " + placeholderStyle)] [
+                button [
+                    clazz "ui tiny inverted disabled button"
+                    attribute "type" "button"
+                    attribute "disabled" "disabled"
+                    attribute "tabindex" "-1"
+                ] [ text label ]
+            ]
+
+        // visualizationModeSelector + bandRatioExpressionEditor
+        let msModeAndExpressionsPlaceholder =
+            div [] [
+                msInfo
+                div [clazz "item"; style ("border-bottom: solid 1px black; padding: 5px; " + placeholderStyle)] [
+                    div [style "margin-bottom: 6px;"] [ text "Mode:" ]
+                    div [style "display: flex; align-items: center; flex-wrap: wrap;"] [
+                        placeholderCheckbox "RGB mapping" true
+                        placeholderCheckbox "Transfer function" false
+                    ]
+                ]
+                div [clazz "item"; style ("padding: 5px; " + placeholderStyle)] [
+                    placeholderExpressionRow "R"
+                    placeholderExpressionRow "G"
+                    placeholderExpressionRow "B"
+                ]
+            ]
+
+        let msSpectralAnalysisPlaceholder =
+            accordionHist "Selected Bands Spectral Analysis" "sliders horizontal" false
+                [clazz "item"; style "margin-top: 10px;"]
+                [
+                    placeholderNoteFor "multispectral images"
+                    placeholderPanel false [
+                        div [clazz "ui inverted segment"; style "margin-top: 10px; height: 120px;"] []
+                    ]
+                ]
+
+        // contentImages: one row per band, wavelengths unknown here
+        let msBandTablePlaceholder =
+            let cell = "width: 120px; height: 40px; border-right: 1px solid rgba(255,255,255,.1); display: flex; justify-content: center; align-items: center;"
+            div [style "border: 2px solid black; margin-top: 10px"] [
+                div [style "display: flex; font-weight: bold; border-bottom: 2px solid black; background: black"] [
+                    div [style cell] [ text "Band" ]
+                    div [style cell] [ text "Wavelengths" ]
+                ]
+                // the list itself stays scrollable; only the rows are greyed out
+                Incremental.div
+                    (AttributeMap.ofList [ style "max-height: calc(100vh - 300px); overflow: auto;" ])
+                    (alist {
+                        let! bands = m.bandCount
+                        for b in 1 .. defaultArg bands 0 do
+                            yield
+                                div [style ("display: flex; border: 1px solid rgba(255,255,255,0.5); " + placeholderStyle)] [
+                                    div [style cell] [ text (sprintf "Band %d" b) ]
+                                    div [style cell] [ text "-" ]
+                                ]
+                    })
+            ]
+
         let content =
             div [style "overflow-y: auto; max-height: calc(100vh - 20vh);"] [
 
@@ -586,59 +853,73 @@ module App =
                     ]
                 ]
 
-                accordionHist
-                    "Histogram"
-                    "chart bar"
-                    true
-                    [clazz "item"; style "margin-top: 10px;"]
-                    [levelsHistogramView]
+                onlyForGreyscaleImage (
+                    accordionHist
+                        "Histogram"
+                        "chart bar"
+                        true
+                        [clazz "item"; style "margin-top: 10px;"]
+                        [levelsHistogramView]
+                )
 
-                accordionHist "Transfer function" "sliders horizontal" false [clazz "item"; style "margin-top: 10px;"] [
-                    div [] [
-                        Html.table [
-                            Html.row "Apply transfer function:" [
-                                Incremental.div AttributeMap.empty (
+                onlyForPlainRGBImage rgbHighlightsShadowsPlaceholder
+                onlyForPlainRGBImage rgbAdjustmentsPlaceholder
+                onlyForPlainRGBImage rgbHistogramPlaceholder
+
+                onlyForMultispectral msModeAndExpressionsPlaceholder
+                onlyForMultispectral msSpectralAnalysisPlaceholder
+                onlyForMultispectral (placeholderButton "Compute Complete Spectral Profile")
+                onlyForMultispectral (placeholderButton "Toggle Pixel Detection")
+                onlyForMultispectral msBandTablePlaceholder
+
+                onlyForGreyscaleImage (
+                    accordionHist "Transfer function" "sliders horizontal" false [clazz "item"; style "margin-top: 10px;"] [
+                        div [] [
+                            Html.table [
+                                Html.row "Apply transfer function:" [
+                                    Incremental.div AttributeMap.empty (
+                                        alist {
+                                            let! enabled = m.applyTransferFunction
+
+                                            yield
+                                                input [
+                                                    attribute "type" "checkbox"
+                                                    onClick (fun _ -> ToggleTransferFunction)
+
+                                                    if enabled then
+                                                        attribute "checked" "checked"
+                                                ]
+                                        }
+                                    )
+                                ]
+
+                                Html.row "Transfer function:" [
+                                    Html.SemUi.dropDown
+                                        m.colormap
+                                        SetColorMap
+                                ]
+                            ]
+
+                            Incremental.div
+                                AttributeMap.empty
+                                (
                                     alist {
-                                        let! enabled = m.applyTransferFunction
+                                        let! colorMap = m.colormap
 
                                         yield
-                                            input [
-                                                attribute "type" "checkbox"
-                                                onClick (fun _ -> ToggleTransferFunction)
+                                            img [
+                                                attribute
+                                                    "src"
+                                                    (Image.colorMapDataUrl colorMap)
 
-                                                if enabled then
-                                                    attribute "checked" "checked"
+                                                style
+                                                    "display: block; width: 100%; height: 28px; margin-top: 10px;"
                                             ]
                                     }
                                 )
-                            ]
-
-                            Html.row "Transfer function:" [
-                                Html.SemUi.dropDown
-                                    m.colormap
-                                    SetColorMap
-                            ]
                         ]
-
-                        Incremental.div
-                            AttributeMap.empty
-                            (
-                                alist {
-                                    let! colorMap = m.colormap
-
-                                    yield
-                                        img [
-                                            attribute
-                                                "src"
-                                                (Image.colorMapDataUrl colorMap)
-
-                                            style
-                                                "display: block; width: 100%; height: 28px; margin-top: 10px;"
-                                        ]
-                                }
-                            )
                     ]
-                ]
+                )
 
             ]
 

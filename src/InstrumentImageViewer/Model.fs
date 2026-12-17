@@ -10,6 +10,11 @@ type ImageStatistics = {
     median : float
 }
 
+type SourceImageKind =
+    | Multispectral
+    | PlainRgbImage
+    | GreyscaleImage
+
 type HistogramMode =
     | Raw       // y-scale from all bins (pure black / white included)
     | Scaled    // y-scale from bins 1..254 (pure black / white cut off at the top)
@@ -100,6 +105,8 @@ type Model = {
     imageHeight : int
     histogramMode : HistogramMode
     imageStatistics : Option<ImageStatistics>
+    sourceImageKind : SourceImageKind
+    bandCount : Option<int>     // bands of the imported file; None if not known (NetCDF / HDF5)
 }
 
 type Action =
@@ -110,4 +117,5 @@ type Action =
     | LoadImage of string 
     | SetViewportSize of V2i
     | StepHistogramMode of int  // -1 = previous mode, +1 = next mode
+    | SetSourceImageKind of SourceImageKind
     | Nop

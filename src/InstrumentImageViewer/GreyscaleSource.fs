@@ -168,6 +168,99 @@ module GreyscaleSource =
         | Some result -> result
         | None -> loadByteImage path   // runs after the LibTiff handle is closed
 
+    // ------------------------------------------------------------------
+    // Classification by band count (headers only where possible).
+    //   1 band   -> greyscale
+    //   2 bands  -> greyscale (grey + alpha, the first band is shown)
+    //   3 bands  -> RGB
+    //   > 3      -> multispectral
+    // TIFFs with PHOTOMETRIC=RGB count as RGB even with a 4th (alpha) sample.
+    // NetCDF / HDF5 files are always multispectral; their band count is not read here.
+    // ------------------------------------------------------------------
+
+    let kindOfBandCount (bands : int) : SourceImageKind =
+        if bands > 3 then SourceImageKind.Multispectral
+        elif bands = 3 then SourceImageKind.PlainRgbImage
+        else SourceImageKind.GreyscaleImage
+
+    /// NetCDF classic ("CDF\001" / "CDF\002") or HDF5 / NetCDF-4 signature.
+    let private isNetCdfOrHdf5 (path : string) =
+        try
+            use stream = File.OpenRead path
+            let header = Array.zeroCreate<byte> 8
+            let n = stream.Read(header, 0, header.Length)
+            let hdf5 = [| 0x89uy; 0x48uy; 0x44uy; 0x46uy; 0x0Duy; 0x0Auy; 0x1Auy; 0x0Auy |]
+            (n = 8 && header = hdf5) ||
+            (n >= 4 && header.[0] = byte 'C' && header.[1] = byte 'D' && header.[2] = byte 'F' && (header.[3] = 1uy || header.[3] = 2uy))
+        with _ ->
+            false
+
+    /// Number of entries in an MBI manifest ("mbi_bands": [ ... ]), if the JSON is one.
+    let private tryMbiBandCount (path : string) : Option<int> =
+        try
+            use document = JsonDocument.Parse(File.ReadAllText path)
+            let root = document.RootElement
+            if root.ValueKind = JsonValueKind.Object then
+                match root.TryGetProperty "mbi_bands" with
+                | true, bands when bands.ValueKind = JsonValueKind.Array -> Some (bands.GetArrayLength())
+                | _ -> None
+            else
+                None
+        with _ ->
+            None
+
+    let private classifyTiff (path : string) : Result<SourceImageKind * Option<int>, string> =
+        use tif = Tiff.Open(path, "r")
+        if isNull tif then
+            Result.Error (sprintf "Could not open TIFF file: %s" path)
+        else
+            let samplesPerPixel = tif.GetFieldDefaulted(TiffTag.SAMPLESPERPIXEL).[0].ToInt()
+
+            // PHOTOMETRIC has no default, so GetField can return null
+            let photometric =
+                match tif.GetField(TiffTag.PHOTOMETRIC) with
+                | null -> -1
+                | f -> f.[0].ToInt()
+
+            let kind =
+                if photometric = int Photometric.RGB || photometric = int Photometric.YCBCR then
+                    SourceImageKind.PlainRgbImage
+                else
+                    kindOfBandCount samplesPerPixel
+
+            Result.Ok (kind, Some samplesPerPixel)
+
+    /// Decodes the image; ordinary raster formats are never multispectral.
+    let private classifyRaster (path : string) : Result<SourceImageKind * Option<int>, string> =
+        let channels = PixImage<byte>(path).ChannelCount
+        let kind = if channels >= 3 then SourceImageKind.PlainRgbImage else SourceImageKind.GreyscaleImage
+        Result.Ok (kind, Some channels)
+
+    /// Kind and band count of an imported file.
+    let tryClassify (path : string) : Result<SourceImageKind * Option<int>, string> =
+        if not (File.Exists path) then
+            Result.Error (sprintf "Image file does not exist: %s" path)
+        else
+            try
+                if isNetCdfOrHdf5 path then
+                    Result.Ok (SourceImageKind.Multispectral, None)
+                else
+                    match sniff path with
+                    | JsonFile ->
+                        match tryMbiBandCount path with
+                        | Some bands when bands <> 1 ->
+                            Result.Ok (kindOfBandCount bands, Some bands)
+                        | _ ->
+                            // single-band MBI or a sidecar: classify the image it points to
+                            match resolveJson path with
+                            | Result.Error e -> Result.Error e
+                            | Result.Ok image when isTiffFile image -> classifyTiff image
+                            | Result.Ok image -> classifyRaster image
+                    | TiffFile -> classifyTiff path
+                    | OtherFile -> classifyRaster path
+            with error ->
+                Result.Error error.Message
+
     /// Single entry point: existence, JSON, channel check and decode.
     let tryLoad (path : string) : Result<GreyscaleSourceImage, string> =
         if not (File.Exists path) then
