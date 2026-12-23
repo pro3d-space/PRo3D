@@ -1,3 +1,43 @@
+## 6.5.1
+The channel shown for a multi-channel (EXR) surface layer can be chosen (primary and secondary texture).
+
+- Surfaces: **Primary Texture Channel and Secondary Texture Channel** in the surface properties choose which channel of a multi-channel (EXR) layer is shown, by index (0, 1, 2, … as the layer has; for vector layers usually X, Y, Z), e.g. of a normal or gravity vector, instead of always the first; `-` and greyed out for single-channel and DDS/TIFF layers, reset when the layer changes, saved with the scene (docs/TextureChannels.md)
+
+## 6.5.0
+The Projected Images panel is organised in four tabs; the selected image can be shown beside the main view.
+
+- Projected Images panel: **four tabs instead of a column of sections**: *Selected Image*, *Settings* (projection and instrument settings), *Images* (filters, image library, image search) and *Projected Images* (the stack); the arrow on *Selected Image* **shows the selected image in the main view, beside the panel**, so it stays in sight while you work in the other tabs (docs/ProjectedImagesPanel.md)
+
+## 6.4.14
+Picking on large OPCs is much faster; projected images can be hidden one by one or all at once (P).
+
+- Projected images: an **eye icon per Projection Stack row** hides that image without taking it off the stack, and the **eye in the stack header**, or **P** in the 3D view, hides all projections at once (like opacity 0) (#944, docs/ProjectedImageVisibility.md)
+- Picking: **a click on a part of a large OPC not picked before waits much less** - building a patch's triangles for its KdTree took 1-2.5 s and now takes about 0.1 s (1032 x 1032 test-data patch; same triangles, same picks). The log's `loading kd tree` line now times the whole load, tree file and triangles (#945, docs/KdTrees.md)
+- Picking: **fewer KdTree patches loaded per pick**: patches are tested front to back and the ones behind the nearest hit are skipped, so a cold pick no longer loads the far side of a body; results are unchanged (#945, ai/RENDERING.md)
+- Picking: **surfaces with Flip Z are picked where they are drawn** - picking placed their patches elsewhere than the rendered surface once the surface was moved or rotated, so clicks on it could miss or skip patches. Rendering, shadows and picking now share one surface placement (`SurfaceTransformations.compose`) (#945, ai/RENDERING.md)
+
+## 6.4.13
+Image Search checks every image of the Date range without downloading first, with progress; color legends in one dock.
+
+- Image Search (STAC): **with Orientation Source SPICE, every image of the Date range is checked, not only the newest 1000, and nothing is downloaded for an image that does not show the point** -- the check uses the catalog's time and instrument; only the images that show the point download their sidecars. Before, a kernel whose coverage ended before the newest 1000 images left the list empty ("no SPICE coverage") although older images in the range would have shown the point. The status line shows the progress (listing, checking pointing); the time range's listing is reused for the next points for 10 minutes, and a new pick stops it between pages (#942, docs/StacImageSearch.md#checking-before-downloading)
+- Projected images / Image Search (STAC): **a sidecar that cannot be used now says which fields it lacks** (e.g. `mbi json lacks required field(s): SUN_POSX/Y/Z, TRG_POSX/Y/Z`) instead of listing every required field (docs/StacImageSearch.md)
+- Color legends: **the legends of the main view sit side by side in one dock in the bottom-left corner**, each with a header; a legend can be closed from the view (× in its header) and neighbouring legends swapped (⇄), the order is saved with the scene; new legend for the surface color map (Ramp with a secondary texture) (#846, docs/ColorLegends.md)
+
+## 6.4.12
+Supporting profiles are grouped with their polyline or ellipse; new per-point Lineaments export preset.
+
+- Supporting profiles: **a polyline or ellipse and its generated profiles now go into a group of their own**, named after it, so long annotation lists stay readable; the new *Group* checkbox (on by default) in Properties and the drawing toolbar switches it off (#833, docs/SupportingProfiles.md)
+- Annotation export: **new preset *Lineaments, per point (along + cross track)***: every annotation, one row per point, with all generated-profile columns, so lineaments and their cross-sections are in one table; the two-file *Lineaments* preset is unchanged (#833, docs/AnnotationExport-CSV.md)
+
+## 6.4.11
+Points import from CSV; main menu lists scroll; choose the Image Search download folder.
+
+- Main menu: **menu lists no longer run off the bottom of the window** — every list of the top-left main menu (e.g. *Extras*, *Layout > Reopen Panel*) is capped to the space below it and scrolls when it is longer (docs/MainMenu.md)
+- Image Search: **choose where downloaded images go** — a *Download Directory* row under *Catalog* shows the folder the images are saved in (default: the temp folder), opens it with the folder icon and is remembered between sessions (a remembered folder that is not available at start, e.g. on an unplugged drive, falls back to the default for that session); the bin now asks first and deletes only the image folders PRo3D downloaded (docs/StacImageSearch.md)
+- Image Library and Image Search: **copy an image's file name** — a copy icon at the end of each row's name puts the file name on the clipboard (docs/MultiImageProjection.md, docs/StacImageSearch.md)
+- pro3d-tool unproject (pro3d-tool 0.7.2): **a progress line instead of a log line per row** — rows done, hits, no-hits and failures, elapsed time and time left; rows that did not resolve are summarised by status at the end (docs/Pro3DTool-Unproject.md)
+- Import Polygons / Points (CSV): **points import too** — an id with a single row becomes a point annotation, and a file without an id column (e.g. `index,x_m,y_m,z_m`, or the `pro3d-tool unproject` output) is one point per row; *Snap vertices to the surface* applies to points as well (docs/PolygonCsvImport.md)
+
 ## 6.4.10
 Image Search downloads no longer go into the Image Library; Projection Stack rows can be selected.
 

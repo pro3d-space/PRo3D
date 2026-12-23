@@ -45,6 +45,25 @@ type ResolvedImage =
 /// found empirically and are easy to lose in a copy.
 module InstrumentObservation =
 
+    /// Pixel size from the image file itself, for images delivered without the optional
+    /// `<image>.json` statistics sidecar (e.g. AFC images delivered with only the image and its `.mbi.json`).
+    /// A TIFF is read from its header alone; anything else is decoded once.
+    let tryReadImageSize (path : string) : Option<V2i> =
+        try
+            match Path.GetExtension(path).ToLowerInvariant() with
+            | ".tif" | ".tiff" ->
+                use tif = BitMiracle.LibTiff.Classic.Tiff.Open(path, "r")
+                if isNull tif then None
+                else
+                    let w = tif.GetField BitMiracle.LibTiff.Classic.TiffTag.IMAGEWIDTH
+                    let h = tif.GetField BitMiracle.LibTiff.Classic.TiffTag.IMAGELENGTH
+                    if isNull w || isNull h then None
+                    else Some (V2i(w.[0].ToInt(), h.[0].ToInt()))
+            | _ -> Some (PixImage.Load(path).Size)
+        with e ->
+            Log.warn "[InstrumentObservation] could not read the size of %s: %s" path e.Message
+            None
+
     /// Pick the image to project: the one named, else the first the folder yields that
     /// actually has an mbi sidecar behind it.
     let resolveImage (imageFolder : string) (imageFile : Option<string>) : Result<ResolvedImage, string> =
@@ -75,7 +94,7 @@ module InstrumentObservation =
                 let size =
                     match meta with
                     | _, Some m -> Some (V2i(m.image_width, m.image_height))
-                    | _ -> None
+                    | _ -> tryReadImageSize path
                 Ok { path = path; metadata = meta; mbi = mbi; spiceName = spiceName; size = size }
 
     /// Resolve which metakernel to load. Sidecars routinely name a version that is not on
@@ -121,8 +140,9 @@ module InstrumentObservation =
     /// Build the instrument's camera for this observation, in the body-fixed `referenceFrame`
     /// of `body` (the body the OPC's coordinates are relative to).
     ///
-    /// Warnings of the resolved projector (e.g. a TARGET SPICE cannot place) are logged.
-    let projectorCameraWith (instruments : InstrumentProjection.Instruments) (nearFar : Option<float * float>)
+    /// Warnings of the resolved projector (e.g. a TARGET SPICE cannot place) are
+    /// logged when `logWarnings` (not for checks of thousands of images at once).
+    let projectorCameraLogged (logWarnings : bool) (instruments : InstrumentProjection.Instruments) (nearFar : Option<float * float>)
                         (referenceFrame : string) (body : string)
                         (projectionMethod : PRo3D.ImageMapping.ProjectionMethod)
                         (img : ResolvedImage) : Result<ProjectorCamera, string> =
@@ -132,7 +152,8 @@ module InstrumentObservation =
             Result.Error (sprintf "%s at %s (frame %s): %s"
                               img.spiceName (img.mbi.obs_date.ToString("o")) referenceFrame e)
         | Ok p ->
-            for w in p.warnings do Log.warn "[projection] %s" w
+            if logWarnings then
+                for w in p.warnings do Log.warn "[projection] %s" w
             Ok {
                 view = p.view
                 proj = p.proj
@@ -142,6 +163,10 @@ module InstrumentObservation =
                 far = p.far
                 target = p.target
             }
+
+    /// projectorCameraLogged, warnings logged.
+    let projectorCameraWith instruments nearFar referenceFrame body projectionMethod img =
+        projectorCameraLogged true instruments nearFar referenceFrame body projectionMethod img
 
     /// projectorCameraWith at the kernels' instrument values (the tools).
     let projectorCamera (nearFar : Option<float * float>) (referenceFrame : string) (body : string)

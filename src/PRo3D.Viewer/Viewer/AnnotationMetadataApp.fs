@@ -192,12 +192,18 @@ module AnnotationMetadataApp =
         : list<ProjectedImageRef> * HashMap<string, Aardvark.Geometry.ConcreteKdIntersectionTree> =
 
         let list = gis.projectedImageList
-        // top first; the hover preview is not part of what is projected
+        // top first; the hover preview is not part of what is projected, and neither
+        // are hidden stack images or a stack whose projections are all switched off
+        // (docs/ProjectedImageVisibility.md): only what the user saw is recorded
         let stack =
-            list.stack
-            |> IndexList.toList
-            |> List.rev
-            |> List.choose (fun id -> ProjectedImageListModel.tryFind id list)
+            if list.projectionsHidden then []
+            else
+                list.stack
+                |> IndexList.toList
+                |> List.rev
+                |> List.choose (fun id ->
+                    if ProjectedImageListModel.isHidden id list then None
+                    else ProjectedImageListModel.tryFind id list)
 
         match stack, points with
         | [], _ | _, [] -> [], loadedKdTrees

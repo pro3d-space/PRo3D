@@ -31,6 +31,7 @@ export rather than writing a file.
 File type      CSV table / GeoJSON / Attitude planes / Continuous GeoJSON
 Preset         Custom / GIS-QGIS / Annotation table / Profile / Boulders (ellipses) /
                Craters (ellipses + profiles) / Lineaments (polylines + profiles) /
+               Lineaments, per point (along + cross track) /
                Fractures (segments) / Attitude planes / Continuous GeoJSON
 Scope          All / Visible only / Selected only
 Annotation     all / ellipses only / lines only (no generated profiles)
@@ -111,6 +112,7 @@ switches the preset back to *Custom*; nothing is locked.
 | Boulders (ellipses) | CSV, per annotation, scope *All*, annotation types *ellipses only*, both coordinate kinds, longitude *Native*; `key`, `text`, `surfaceName`, `groupPath`, `semiMajorAxis`, `semiMinorAxis`, `majorAxisAzimuth`, the six [metadata](AnnotationMetadata.md#export) columns, then the surface statistics inside each ellipse ([AnnotationExport-CSV.md](AnnotationExport-CSV.md#boulders-surface-statistics-inside-the-ellipse)) |
 | Craters (ellipses + profiles) | exactly *Boulders*, plus **generated profiles** on: a second file `<file>_profiles.csv` with the [supporting profiles](SupportingProfiles.md) generated from the exported ellipses, laid out like *Profile* (one row per point), with the main file's coordinate settings ([AnnotationExport-CSV.md](AnnotationExport-CSV.md#craters)) |
 | Lineaments (polylines + profiles) | CSV, per annotation, scope *All*, annotation types *lines only (no generated profiles)*, both coordinate kinds, longitude *Native*; `key`, `text`, `surfaceName`, `length`, `wayLength`, `bearing`, `groupPath`, the six [metadata](AnnotationMetadata.md#export) columns; **generated profiles** on: `<file>_profiles.csv` as for *Craters* ([AnnotationExport-CSV.md](AnnotationExport-CSV.md#lineaments)) |
+| Lineaments, per point (along + cross track) | CSV, **per point**, scope *All*, annotation types *all*, both coordinate kinds, longitude *Native*, sampled points on, all point attributes; `key`, `text`, `surfaceName`, `geometry`, `length`, `wayLength`, `bearing`, `groupPath`, **every generated-profile column** (`parentKey`, `profileIndex`, `profileDirection`, `profileAzimuth`, `profileStation`), the six [metadata](AnnotationMetadata.md#export) columns. One file: polylines and their profiles are rows of it, tied by `parentKey` ([AnnotationExport-CSV.md](AnnotationExport-CSV.md#lineaments-per-point)) |
 | Attitude planes | file type *Attitude planes* |
 | Continuous GeoJSON | file type *Continuous GeoJSON* — arms the background export |
 
@@ -121,7 +123,7 @@ all**, so leaving them never keeps a type filter on by surprise. Only *Craters* 
 *Lineaments* switch **generated profiles** on. Selecting *Custom*
 is not a preset and changes nothing.
 
-Every column of the *Profile*, *Boulders*, *Craters* and *Lineaments* CSV files is described in
+Every column of the *Profile*, *Boulders*, *Craters* and both *Lineaments* CSV files is described in
 [AnnotationExport-CSV.md](AnnotationExport-CSV.md).
 
 ### Scope

@@ -2461,7 +2461,16 @@ module ViewerApp =
                     let m = { m with shiftFlag = true}
                     Log.line "[Viewer] ShiftFlag %A" m.shiftFlag
                     m
-                | Aardvark.Application.Keys.C -> 
+                // P: every image projection off / on, like the Projection Stack header's
+                // eye icon (docs/ProjectedImageVisibility.md)
+                | Aardvark.Application.Keys.P when not m.ctrlFlag ->
+                    let gis = m.scene.gisApp
+                    let list =
+                        PRo3D.ImageMapping.ProjectedImageListApp.update
+                            gis.projectedImageList PRo3D.ImageMapping.ProjectedImageListMessage.ToggleProjectionsHidden
+                    { m with scene = { m.scene with gisApp = { gis with projectedImageList = list } } }
+                    |> logScreen 2000 (if list.projectionsHidden then "projections hidden (P shows them)" else "projections shown")
+                | Aardvark.Application.Keys.C ->
                     Log.line "[Viewer] reset orbit to center"
                     let c   = m.scene.config
                     let ref = m.scene.referenceSystem
@@ -3101,9 +3110,15 @@ module ViewerApp =
                 // cleared results: the running search must not refill them
                 | PRo3D.ImageMapping.StacSearchMessage.ClearResults ->
                     (stacWorker mailbox).Cancel()
-                | PRo3D.ImageMapping.StacSearchMessage.ClearCache ->
+                | PRo3D.ImageMapping.StacSearchMessage.ConfirmClearCache ->
                     // file deletion off the update thread; the next search downloads anew
                     Threading.Tasks.Task.Run(fun () -> PRo3D.GIS.StacSearch.clearCache ()) |> ignore
+                // another download folder: new downloads go there, the next session
+                // starts with it; a running search would download into the old one
+                | PRo3D.ImageMapping.StacSearchMessage.SetDownloadDirectory _ when stacAfter.downloadDirectory <> stacBefore.downloadDirectory ->
+                    PRo3D.GIS.StacSearch.setDownloadRoot stacAfter.downloadDirectory
+                    PRo3D.ImageMapping.StacSearchModel.rememberDownloadDirectory stacAfter.downloadDirectory
+                    (stacWorker mailbox).Cancel()
                 | _ -> ()
             | _ -> ()
 
@@ -3238,7 +3253,7 @@ module ViewerApp =
             | ViewerAction.SaveScene _
             | ViewerAction.SaveAs _                          -> Some "scene file"
             | ViewerAction.AnnotationExportMessage _         -> Some "exporting annotations"
-            | ViewerAction.PolygonImportMessage (PolygonImportAction.ImportFiles _) -> Some "importing polygons"
+            | ViewerAction.PolygonImportMessage (PolygonImportAction.ImportFiles _) -> Some "importing polygons and points"
             | ViewerAction.DrawingMessage
                 (DrawingAction.ColorByCategoryMessage
                     ColorByCategoryAction.ResampleSurface)   -> Some "sampling surface"
@@ -3997,6 +4012,9 @@ module ViewerApp =
 
         let viewerDependencies = Html.semui @ [
             { kind = Stylesheet;  name = "semui-overrides"; url = "./resources/semui-overrides.css" }
+            // the boot screen of every render control on the page (docs/LoadingScreen.md)
+            { kind = Stylesheet;  name = "pro3d-loader";    url = "./resources/pro3d-loader.css" }
+            { kind = Script;      name = "pro3d-loader";    url = "./resources/pro3d-loader.js" }
             { kind = Stylesheet;  name = "fonts";           url = "./resources/fonts.css" }
             { kind = Script;      name = "errorReporting";  url = "./resources/errorReporting.js"  }
             { kind = Script;      name = "resize";  url = "./resources/ResizeSensor.js"  }

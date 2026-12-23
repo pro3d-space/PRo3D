@@ -1,3 +1,21 @@
+## 0.7.2
+- `unproject` shows its progress on one line instead of a log line per row: rows done, hits, no-hits and other failures, elapsed time and time left. On a terminal the line updates in place; redirected to a file it is written every 10 %. Rows that did not resolve are summarised once at the end, per status, with the first line numbers and the reasons. The output table and the exit code are unchanged. See docs/Pro3DTool-Unproject.md
+
+## 0.7.1
+- fix — the image size is read from the image itself (from the header, for a TIFF) when there is no `<image>.json` statistics sidecar, as for AFC images delivered with only the image and its `.mbi.json`. In 0.7.0 every row of such an image came back `no-pointing` ("the sidecar does not declare the image size")
+
+## 0.7.0
+Brings the tool's cameras in line with the PRo3D 6.4 viewer. **AFC results differ from 0.6.x**. Re-run AFC work done with earlier versions.
+
+- **AFC image rows are flipped** (`unproject`, `sun-angles`, `sample-layers`, `simulate-image`). The instrument kernel puts AFC pixel (0,0) at the lower-left corner, so a file that stores line 0 first is stored bottom-up. Up to 0.6.1 the tools treated it as top-down, which mirrored every AFC pixel vertically: in `unproject`, pixel (x, y) of an H-row frame landed where (x, H−1−y) belongs. `simulate-image` now writes AFC frames in the instrument's row order. ASPECT and HyperScout are unchanged
+- **`--method spice` changed meaning**: it is now SPICE only, meaning the SPK position and the instrument's own frame (CK × frames kernel), not aimed. The old behaviour (SPICE position and spacecraft attitude, turned onto the target) is now `--method spice-aimed`. If the loaded frames kernel names the AFC axes differently from the instrument kernel's pixel layout, the tool falls back to the nearest axis relabelling and says so once per instrument
+- `--method mbi-spice-range` (`unproject`, `sun-angles`, `sample-layers`): uses the sidecar's `SC_QUAT` attitude with the target on the boresight at the SPICE range, for sidecars without `TRG_POS`. The default stays `mbi`. A zero `TRG_POS` or `SC_QUAT` is now an error naming the field rather than an empty result
+- `simulate-image --mbi … --method mbi-spice-position`: uses `SC_QUAT` at the SPICE spacecraft position, not re-aimed
+- The projector is expressed relative to the surface's own SPICE body (`--body`). The camera no longer depends on an observer, so `unproject --observer` is still accepted but has no effect
+- fix — `.mbi.json` sidecars are now found for `.tiff` images and for image names with an instrument suffix; previously such rows came back `no-image`
+- fix — HyperScout field of view from the instrument kernel's paraxial field, 15.5° × 8.3° (was 15.24° × 8.09°). TIRI images are now accepted (13.3° × 10°), but their image axes are not yet validated against a real image
+- fix — one lock around all SPICE calls (crash `SPICE(BADSUBSCRIPT)` in `trcpkg`)
+
 ## 0.6.1
 - fix — `render-view`: an OPC given a `trafo` lost its cast shadows or got coarse ones. The shadow map's bounds applied the trafo twice, so they covered the wrong region: Didymos placed 1.15 km from Dimorphos widened them to about twice the size, and an OPC moved by kilometres was outside them and cast no shadows at all. OPCs without a trafo were not affected
 - The shadow bias of `render-view` and `render-bookmarks` comes from the scene's viewer configuration (*Shadow Bias (texels)*, default 1.5 as in 0.6.0); `render-view` uses the default

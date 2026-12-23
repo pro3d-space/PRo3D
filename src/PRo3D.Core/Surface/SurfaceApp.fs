@@ -79,6 +79,7 @@ module SurfaceUtils =
             selectedScalar        = None
             textureLayers         = IndexList.empty
             primaryTexture        = None  
+            primaryTextureLayer   = None
             secondaryTexture      = None
             secondaryTextureLayer = None
             transferFunction      = TransferFunction.empty
@@ -105,6 +106,7 @@ module SurfaceUtils =
             highlightSelected     = true
             highlightAlways       = false
             textureEnabled        = true
+            showColorMapLegend    = false
         }
 
     module ObjectFiles =        
@@ -142,14 +144,7 @@ module SurfaceUtils =
                             let pos = x.geometry.IndexedAttributes.[DefaultSemantic.Positions] |> unbox<V3f[]>
                         
                             //let indices = x.geometry.IndexArray |> unbox<int[]> potential problem with indices
-                            let t = 
-                                pos                      
-                                |> Seq.map(fun x -> x.ToV3d())
-                                |> Seq.chunkBySize 3
-                                |> Seq.filter(fun x -> x.Length = 3)
-                                |> Seq.map(fun x -> Triangle3d x)
-                                |> Seq.filter(fun x -> (IntersectionController.triangleIsNan x |> not)) |> Seq.toArray
-                                |> TriangleSet
+                            let t = DebugKdTreesX.getTriangleSet3f pos
                                               
                             Log.startTimed "Building kdtrees for %s" (Path.GetFileName surface.importPath |> Path.GetFileName)
                             let tree = 
@@ -1570,31 +1565,6 @@ module SurfaceApp =
                                   
                 | None -> return div [style "font-style:italic"] [text "no surface selected" ] |> UI.map ScalarsColorLegendMessage 
         }                          
-
-    //TODO LF refactor and simplify, use option.map, bind, default value as described in
-    //https://hackmd.io/C3putqB_QNCwpxWO_oKZJQ#Working-with-Optionmap-Optionbind-and-OptiondefaultValue
-    let showColorLegend (model:AdaptiveSurfaceModel) = 
-        alist {
-            let! guid = model.surfaces.singleSelectLeaf            
-            match guid with
-            | Some i -> 
-                let! exists = (model.surfaces.flat |> AMap.keys) |> ASet.contains i
-                if exists then
-                    let leaf = model.surfaces.flat |> AMap.find i // TODO v5: common be total
-                    let! surf = leaf 
-                    let scalar = 
-                        match surf with 
-                        | AdaptiveSurfaces s -> s.selectedScalar 
-                        | _ -> leaf |> sprintf "wrong type %A; expected AdaptiveSurfaces" |> failwith
-                    let! scalar = scalar
-                    match AdaptiveOption.toOption scalar with
-                    | Some s ->  
-                        yield Incremental.Svg.svg AttributeMap.empty (FalseColorLegendApp.Draw.createFalseColorLegendBasics "ScalarLegend" s.colorLegend)
-                    | None -> yield div [] []
-                else
-                    yield div [] []
-            | None -> yield div [] []
-        } 
 
     let surfacesLeafButtonns (model:AdaptiveSurfaceModel) = 
         let ts = model.surfaces.activeChild

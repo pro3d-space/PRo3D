@@ -47,7 +47,7 @@ HERA/Dimorphos_opc/Dimorphos_DRACO1_DRACO2_Earth/Dimorphos/
 
 ## 2. Import a folder of images
 
-*Projected Images → Image Library → Import Directory* (at the top of the
+*Projected Images → Images tab → Image Library → Import Directory* (at the top of the
 section); the imported folder is shown next to the button (*not set* before the
 first import). Every image of the folder (`.tif/.png/.jpg/.exr`, each with its
 `.mbi.json` sidecar) lands in the **library**, the section's *Images* list. Its
@@ -91,10 +91,18 @@ HERA/Dimorphos_opc/AFC_2027-03-21/
 ![the Projected Images panel: import, stack panel, library](images/multiProjection-gisTab.png)
 
 An italic hint at the top of the panel reminds you that the SPICE kernel matching
-the images must be set. Below the import button the panel folds into four
-sections:
+the images must be set. Below it, four tabs split the panel (left to right; see
+[ProjectedImagesPanel.md](ProjectedImagesPanel.md) for the tabs and for showing
+*Selected Image* beside the main view):
 
-- **Projection Settings** (closed by default) — see the table below.
+- **Selected Image** tab
+- **Settings** tab: *Projection Settings* (see the table below) and *Instrument
+  Settings* ([InstrumentFieldOfView.md](InstrumentFieldOfView.md))
+- **Images** tab: *Filters*, *Image Library* and *Image Search (STAC)*
+- **Projected Images** tab: the projection stack
+
+What they hold:
+
 - **Selected Image** — the image selected in the library, in two sub-sections
   that each fold away with a click on their header: **Preview Image** (its 2D
   preview) and **Properties**, in three sections:
@@ -208,6 +216,9 @@ at a time) is a different thing: it shows that image's 2D
 preview and display settings under *Selected Image* and makes its min/max and colour map drive the whole stack's legend. On
 its own it projects nothing, unless *Projection Settings → Projection* is *Selected*.
 
+The **copy icon** at the right end of a row's name copies the image's file name to
+the clipboard (a check mark confirms it). It does not select the row.
+
 ## 4. Build the stack
 
 The **+** in a row adds the image to the top of the **projection stack**
@@ -217,6 +228,10 @@ target's position and the images in between shift by one (the drop target is
 outlined in blue; the ☰ handle marks the rows as draggable). ↑ / ↓ move one
 step, ✕ removes. A removed image leaves the 3D view at once, also when its row was
 the one under the mouse (it used to stay projected as the hover preview).
+
+The **eye** in a row hides that image without taking it off the stack; the eye in
+the stack's header (or **P** in the 3D view) hides every projection at once. See
+[ProjectedImageVisibility.md](ProjectedImageVisibility.md).
 
 **Click a stack row's name to select** that image (again: deselect), as in the
 library: it is shown under *Selected Image* and projected alone in the

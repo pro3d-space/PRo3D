@@ -228,9 +228,10 @@ module ViewerUtils =
                 | AdaptiveNone -> AVal.constant None //scalar |> Option.map(fun x -> x.index) //option<aval<int>>
             
             let! texture = s.primaryTexture 
+            let! channel = s.primaryTextureLayer
             let attr : AttributeParameters = 
                 {
-                    selectedTexture = texture |> Option.map (fun x -> { texture = TextureReference.LegacyId x.index; channel = ChannelReference.NoChannelSelection })
+                    selectedTexture = TextureChannel.toTextureId texture channel
                     selectedScalar  = scalar'//scalar  |> Option.map(fun x -> x.index |> AVal.force)
                 }
 
@@ -320,18 +321,8 @@ module ViewerUtils =
                         let! preTransform = surf.preTransform
                         let! flipZ = surf.transformation.flipZ
                         let! sketchFab = surf.transformation.isSketchFab
-                        if flipZ then 
-                            return Trafo3d.Scale(1.0, 1.0, -1.0) * (fullTrafo * preTransform)
-                        else if sketchFab then
-                            // TODO https://github.com/pro3d-space/PRo3D/issues/117
-                            // i'm not sure whether swithcYZTrafo is the right one here. Firstly, i think we should change the naming (also in the UI).
-                            // Secondly, do we need this as a third option: 
-                            //return Trafo3d.FromOrthoNormalBasis(V3d.IOO,-V3d.OIO,-V3d.OOI)
-                            // this was here before:
-                            return Sg.switchYZTrafo
-                        else
-                            return (fullTrafo * preTransform)
-                            //return Trafo3d.Scale(scaleFactor) * (fullTrafo * preTransform)
+                        // the one composition picking uses as well
+                        return SurfaceTransformations.compose flipZ sketchFab fullTrafo preTransform
                     }
 
                 let pickable = 
@@ -484,14 +475,7 @@ module ViewerUtils =
                     |> Sg.AttributeParameters( attributeParameters  (AVal.constant surf) )
                     
                     |> SecondaryTexture.Sg.applySecondaryTextureId (
-                            (surf.secondaryTexture, surf.secondaryTextureLayer) 
-                            ||> AVal.map2 (fun texture layer ->
-                                match texture, layer with
-                                | Some s, Some l -> Some { texture = TextureReference.LegacyId s.index; channel = ChannelReference.ChannelWithIndex l }
-                                | Some s, None -> 
-                                    Some { texture = TextureReference.LegacyId s.index; channel = ChannelReference.NoChannelSelection }
-                                | _ -> None
-                            )
+                            AVal.map2 TextureChannel.toTextureId surf.secondaryTexture surf.secondaryTextureLayer
                     )
                     |> Sg.pickable' pickable
 
@@ -652,18 +636,8 @@ module ViewerUtils =
                             let! preTransform = surf.preTransform
                             let! flipZ = surf.transformation.flipZ
                             let! sketchFab = surf.transformation.isSketchFab
-                            if flipZ then 
-                                return Trafo3d.Scale(1.0, 1.0, -1.0) * (fullTrafo * preTransform)
-                            else if sketchFab then
-                                // TODO https://github.com/pro3d-space/PRo3D/issues/117
-                                // i'm not sure whether swithcYZTrafo is the right one here. Firstly, i think we should change the naming (also in the UI).
-                                // Secondly, do we need this as a third option: 
-                                //return Trafo3d.FromOrthoNormalBasis(V3d.IOO,-V3d.OIO,-V3d.OOI)
-                                // this was here before:
-                                return Sg.switchYZTrafo
-                            else
-                                return (fullTrafo * preTransform)
-                                //return Trafo3d.Scale(scaleFactor) * (fullTrafo * preTransform)
+                            // the one composition picking uses as well
+                            return SurfaceTransformations.compose flipZ sketchFab fullTrafo preTransform
                         }
             
                 let test =             

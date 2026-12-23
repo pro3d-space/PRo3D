@@ -362,6 +362,10 @@ let private withItem (f : string -> unit) =
         let dir = StacSearch.itemDirectory id
         if IO.Directory.Exists dir then IO.Directory.Delete(dir, true)
 
+/// The files in an item folder besides PRo3D's marker (StacSearch.itemMarkerName).
+let private filesBut (dir : string) =
+    IO.Directory.GetFiles dir |> Array.filter (fun f -> IO.Path.GetFileName f <> StacSearch.itemMarkerName)
+
 let private aScene (lonDeg : float) : StacSearch.Scene =
     let lon = Conversion.RadiansFromDegrees lonDeg
     {
@@ -471,7 +475,7 @@ let private local =
                 | Result.Error e -> Expect.stringContains e "404" "the status in the message"
                 let dir = StacSearch.itemDirectory id
                 if IO.Directory.Exists dir then
-                    Expect.isEmpty (IO.Directory.GetFiles dir) "no file")
+                    Expect.isEmpty (filesBut dir) "no file")
         }
 
         test "a stalled download times out instead of hanging" {
@@ -492,7 +496,7 @@ let private local =
                     Expect.isLessThan sw.Elapsed.TotalSeconds 4.0 "gave up after the timeout"
                     let dir = StacSearch.itemDirectory id
                     if IO.Directory.Exists dir then
-                        Expect.isEmpty (IO.Directory.GetFiles dir) "no partial file left")
+                        Expect.isEmpty (filesBut dir) "no partial file left")
             finally
                 StacSearch.downloadTimeout <- saved
         }
@@ -786,6 +790,7 @@ let private online =
                 let report = function
                     | StacSearch.Listed (candidates, _, _, _) -> listedCount.Value <- candidates.Length
                     | StacSearch.Checked _ -> checkedCount.Value <- checkedCount.Value + 1
+                    | StacSearch.Preparing _ -> ()
                 let stale () = checkedCount.Value >= 1
                 match (StacSearch.run catalog 100 (scene (onSphere lon lat)) stale report).Result with
                 | Result.Ok finished ->
@@ -1076,7 +1081,326 @@ let private signIn =
         }
     ]
 
+/// The Download Directory row: where downloads go, what is remembered, and what the
+/// trash may delete.
+let private downloadDirectory =
+    testList "download directory" [
+        test "item folder names are recognized, nothing else" {
+            for id in [ "item"; "a/b:c"; ".."; ""; "Item_X" ] do
+                let name = IO.Path.GetFileName(StacSearch.itemDirectory id)
+                Expect.isTrue (StacSearch.isItemFolderName name) (sprintf "%A -> %s is an item folder" id name)
+            // a bare hash is not one: a user's folder named like a date stays
+            for name in [ "stac"; "Documents"; "foo_123"; "foo_DEADBEEF"; "foodeadbeef"; "deadbeef1"; "x_deadbee"; "deadbeef"; "20240115"; "_deadbeef" ] do
+                Expect.isFalse (StacSearch.isItemFolderName name) (sprintf "%s is not an item folder" name)
+        }
+
+        test "downloads go into the chosen folder itself; the trash deletes only item folders" {
+            let original = StacSearch.downloadRoot ()
+            let root = IO.Path.Combine(IO.Path.GetTempPath(), "pro3d-stac-download-" + Guid.NewGuid().ToString "N")
+            try
+                StacSearch.setDownloadRoot root
+                let cache = StacSearch.cacheDirectory ()
+                Expect.equal cache root "the chosen folder, no subfolder"
+                Expect.isTrue (IO.Directory.Exists cache) "created at once, for the folder icon"
+                Expect.isFalse (IO.Directory.Exists (IO.Path.Combine(root, "stac"))) "no stac subfolder"
+                let item = StacSearch.itemDirectory "some-item"
+                Expect.equal (IO.Path.GetDirectoryName item) cache "items land in it"
+                IO.Directory.CreateDirectory item |> ignore
+                StacSearch.markItemFolder item
+                IO.File.WriteAllText(IO.Path.Combine(item, "x.png"), "x")
+                // the user's own folder, named like an item folder but without the marker
+                let lookalike = IO.Path.Combine(cache, "survey_20240115")
+                IO.Directory.CreateDirectory lookalike |> ignore
+                let lookalikeImage = IO.Path.Combine(lookalike, "y.png")
+                IO.File.WriteAllText(lookalikeImage, "y")
+                Expect.isTrue (StacSearch.isItemFolderName "survey_20240115") "named like one"
+                let foreign = IO.Path.Combine(cache, "my-own-folder")
+                IO.Directory.CreateDirectory foreign |> ignore
+                let loose = IO.Path.Combine(cache, "notes.txt")
+                IO.File.WriteAllText(loose, "keep")
+                let dated = IO.Path.Combine(cache, "20240115")
+                IO.Directory.CreateDirectory dated |> ignore
+                // what the library may hold from the same folder
+                let ownImage = IO.Path.Combine(foreign, "mine.png")
+                IO.File.WriteAllText(ownImage, "x")
+                Expect.isTrue (StacSearch.isDownloaded (IO.Path.Combine(item, "x.png"))) "a download"
+                Expect.isFalse (StacSearch.isDownloaded ownImage) "the user's image in the folder is not"
+                Expect.isFalse (StacSearch.isDownloaded loose) "a loose file is not"
+                Expect.isFalse (StacSearch.isDownloaded lookalikeImage) "an image in an unmarked look-alike is not"
+                StacSearch.clearCache ()
+                Expect.isFalse (IO.Directory.Exists item) "the item folder is deleted"
+                Expect.isTrue (IO.File.Exists lookalikeImage) "an unmarked look-alike folder stays"
+                Expect.isTrue (IO.Directory.Exists foreign) "a folder not made by PRo3D stays"
+                Expect.isTrue (IO.File.Exists ownImage) "its files too"
+                Expect.isTrue (IO.Directory.Exists dated) "a folder named like a date stays"
+                Expect.isTrue (IO.File.Exists loose) "a loose file stays"
+            finally
+                StacSearchModel.sessionDownloadDirectory <- original
+                try IO.Directory.Delete(root, true) with _ -> ()
+        }
+
+        test "a new or loaded scene's panel shows the folder chosen in this session" {
+            let original = StacSearch.downloadRoot ()
+            let root = IO.Path.Combine(IO.Path.GetTempPath(), "pro3d-stac-session-" + Guid.NewGuid().ToString "N")
+            try
+                StacSearch.setDownloadRoot root
+                Expect.equal (ProjectedImageListModel.create ()).stacSearch.downloadDirectory root "a new panel"
+                let gis = PRo3D.Core.Gis.GisApp.initial None
+                Expect.equal gis.projectedImageList.stacSearch.downloadDirectory root "a new scene"
+                // a loaded scene: the GisApp is read back from its json
+                let json = gis |> Chiron.Mapping.Json.serialize |> Chiron.Formatting.Json.formatWith Chiron.Formatting.JsonFormattingOptions.SingleLine
+                let loaded : PRo3D.Core.Gis.GisApp = json |> Chiron.Parsing.Json.parse |> Chiron.Mapping.Json.deserialize
+                Expect.equal loaded.projectedImageList.stacSearch.downloadDirectory root "a loaded scene"
+            finally
+                StacSearchModel.sessionDownloadDirectory <- original
+                try IO.Directory.Delete(root, true) with _ -> ()
+        }
+
+        test "the folder icon's code keeps a path with quotes in one string" {
+            let path = @"C:\Users\o'neil\say ""hi""\stac"
+            let js = PRo3D.Base.Electron.openPath path
+            Expect.isFalse (js.Contains "o'neil") "the quote is escaped"
+            let literal = js.Substring(js.IndexOf '(' + 1, js.LastIndexOf ')' - js.IndexOf '(' - 1)
+            Expect.isTrue (literal.StartsWith "'" && literal.EndsWith "'") "a single-quoted literal"
+            // the literal's content, read as JSON, is the path again
+            let back = JsonSerializer.Deserialize<string>("\"" + literal.Substring(1, literal.Length - 2) + "\"")
+            Expect.equal back path "the same path"
+        }
+
+        test "the download directory is remembered beside the catalog and user" {
+            let file = IO.Path.Combine(IO.Path.GetTempPath(), "pro3d-stac-remembered-" + Guid.NewGuid().ToString "N" + ".json")
+            let original = StacSearchModel.rememberedFile
+            StacSearchModel.rememberedFile <- file
+            try
+                Expect.equal (StacSearchModel.initialDownloadDirectory ()) (StacSearchModel.defaultDownloadDirectory ()) "the temp folder by default"
+                StacSearchModel.remember "http://127.0.0.1:9/api" (Some "tester")
+                let dir = IO.Path.Combine(IO.Path.GetTempPath(), "pro3d-chosen")
+                StacSearchModel.rememberDownloadDirectory dir
+                Expect.equal (StacSearchModel.initialDownloadDirectory ()) dir "the chosen folder next time"
+                Expect.equal (StacSearchModel.remembered ()) ("http://127.0.0.1:9/api", "tester") "url and user kept"
+                StacSearchModel.remember "http://127.0.0.1:10/api" None
+                Expect.equal (StacSearchModel.rememberedDownloadDirectory ()) dir "a connect keeps the folder"
+                StacSearchModel.rememberDownloadDirectory "not/rooted"
+                Expect.equal (StacSearchModel.initialDownloadDirectory ()) (StacSearchModel.defaultDownloadDirectory ()) "an unusable path falls back"
+                // a folder that is gone and cannot be made (here: below a file; as a
+                // drive that is unplugged)
+                let gone = IO.Path.Combine(file, "stac")
+                StacSearchModel.rememberDownloadDirectory gone
+                Expect.equal (StacSearchModel.initialDownloadDirectory ()) (StacSearchModel.defaultDownloadDirectory ()) "an unavailable folder falls back"
+                Expect.equal (StacSearchModel.rememberedDownloadDirectory ()) gone "and stays remembered for when it is back"
+            finally
+                StacSearchModel.rememberedFile <- original
+                try IO.File.Delete file with _ -> ()
+                try IO.Directory.Delete(IO.Path.Combine(IO.Path.GetTempPath(), "pro3d-chosen"), true) with _ -> ()
+        }
+
+        test "downloads mark their folder" {
+            use server = new LocalServer(fun _ stream -> answer "200 OK" "{}"B stream)
+            withItem (fun id ->
+                match (StacSearch.download id (server.Url "/data/x.mbi.json")).Result with
+                | Result.Error e -> failtestf "download failed: %s" e
+                | Ok path ->
+                    Expect.isTrue (IO.File.Exists(IO.Path.Combine(StacSearch.itemDirectory id, StacSearch.itemMarkerName))) "the marker is there"
+                    Expect.isTrue (StacSearch.isItemFolder (IO.Path.GetDirectoryName path)) "an item folder")
+        }
+
+        test "another download directory stops the downloads still running" {
+            use server = new LocalServer(fun _ stream ->
+                // promise 1000 bytes, send 10, then nothing
+                let h = Text.Encoding.ASCII.GetBytes "HTTP/1.1 200 OK\r\nContent-Length: 1000\r\nConnection: close\r\n\r\n0123456789"
+                stream.Write(h, 0, h.Length)
+                stream.Flush()
+                Threading.Thread.Sleep 5000)
+            let original = StacSearch.downloadRoot ()
+            let root = IO.Path.Combine(IO.Path.GetTempPath(), "pro3d-stac-moved-" + Guid.NewGuid().ToString "N")
+            try
+                withItem (fun id ->
+                    let oldFolder = StacSearch.itemDirectory id
+                    let t = StacSearch.download id (server.Url "/data/slow.tif")
+                    waitFor 3000 "the request reached the server" (fun () -> server.Requests > 0)
+                    let sw = Diagnostics.Stopwatch.StartNew()
+                    StacSearch.setDownloadRoot root
+                    match t.Result with
+                    | Ok _ -> failtest "a stopped download must not succeed"
+                    | Result.Error e -> Expect.stringContains e "download directory changed" "says why"
+                    Expect.isLessThan sw.Elapsed.TotalSeconds 3.0 "stopped at once, not after the timeout"
+                    try IO.Directory.Delete(oldFolder, true) with _ -> ())
+            finally
+                StacSearch.setDownloadRoot original
+                try IO.Directory.Delete(root, true) with _ -> ()
+        }
+
+        test "another folder clears the results; the trash asks first" {
+            let stac (msg : StacSearchMessage) (m : ProjectedImageListModel) = ProjectedImageListApp.update m (StacMessage msg)
+            let row : StacCandidate =
+                { itemId = "a"; collection = "c"; title = "t"; time = DateTime(2000, 1, 1); instrument = "CAM"
+                  assets = { mbi = "https://example.org/a.mbi.json"; image = "https://example.org/a.tif"; imageMetadata = None; overview = None }
+                  check = StacCheck.Checking; values = None; otherTarget = None }
+            let m =
+                let m = ProjectedImageListModel.initial
+                { m with stacSearch = { m.stacSearch with candidates = IndexList.single row; fetched = HashMap.single "a" (Guid.NewGuid()) } }
+            let same = m |> stac (SetDownloadDirectory m.stacSearch.downloadDirectory)
+            Expect.equal same.stacSearch.candidates.Count 1 "the same folder changes nothing"
+            let moved = m |> stac (SetDownloadDirectory "/somewhere/else")
+            Expect.equal moved.stacSearch.downloadDirectory "/somewhere/else" "the new folder"
+            Expect.isTrue moved.stacSearch.candidates.IsEmpty "the results go"
+            let asking = m |> stac ClearCache
+            Expect.isTrue asking.stacSearch.confirmClearCache "the dialog opens"
+            Expect.isFalse asking.stacSearch.fetched.IsEmpty "nothing dropped yet"
+            let cancelled = asking |> stac CancelClearCache
+            Expect.isFalse cancelled.stacSearch.confirmClearCache "closed"
+            Expect.isFalse cancelled.stacSearch.fetched.IsEmpty "nothing dropped"
+            let confirmed = asking |> stac ConfirmClearCache
+            Expect.isFalse confirmed.stacSearch.confirmClearCache "closed"
+            Expect.isTrue confirmed.stacSearch.fetched.IsEmpty "the downloads' images go"
+        }
+    ]
+
+// ---- the pre-check (SPICE methods check from the catalog entry, see StacSearch.run) ----
+
+let private catalogItem (time : DateTime) (instrument : string) (targets : Option<array<string>>) : StacSearch.Item =
+    { id = "pre-1"; collection = "c"; title = "t"; time = time; instrument = instrument
+      assets = { mbi = "https://example.org/a.mbi.json"; image = "https://example.org/a.tif"; imageMetadata = None; overview = None }
+      hasFootprint = false; targets = targets }
+
+let private sphereScene (method : ProjectionMethod) : StacSearch.Scene =
+    { instruments = Map.empty; frame = "DIDYMOS_FIXED"; body = "DIDYMOS"; projectionMethod = method
+      point = V3d(390.0, 0.0, 0.0); normal = Some V3d.IOO }
+
+let private precheck =
+    testList "STAC search pre-check" [
+        test "a stand-in sidecar from the catalog entry: time, instrument, and the target only for other targets" {
+            let t = DateTime(2026, 11, 2, 0, 0, 0, DateTimeKind.Utc)
+            match StacSearch.catalogMbi false (catalogItem t "AFC1" (Some [| "dimorphos" |])) with
+            | Some mbi ->
+                Expect.equal mbi.obs_date t "the item's datetime"
+                Expect.equal mbi.instrument "AFC1" "the item's instrument"
+                Expect.isNone mbi.target "an item of the scene body leaves the target to the scene"
+            | None -> failtest "a usable item"
+            match StacSearch.catalogMbi true (catalogItem t "AFC1" (Some [| "dimorphos" |])) with
+            | Some mbi -> Expect.equal mbi.target (Some "dimorphos") "an item of another target names it"
+            | None -> failtest "a usable item"
+            Expect.isNone (StacSearch.catalogMbi false (catalogItem DateTime.MinValue "AFC1" None)) "no time: the sidecar decides"
+            Expect.isNone (StacSearch.catalogMbi false (catalogItem t "" None)) "no instrument"
+            Expect.isNone (StacSearch.catalogMbi false (catalogItem t "AFC1, HSH" None)) "not exactly one instrument"
+        }
+
+        test "only the SPICE methods are pre-checked" {
+            let item = catalogItem (DateTime(2026, 11, 2, 0, 0, 0, DateTimeKind.Utc)) "AFC1" None
+            for m in [ ProjectionMethod.MbiBased; ProjectionMethod.MbiAttitudeSpiceRange ] do
+                Expect.isNone (StacSearch.precheck false (sphereScene m) item) (sprintf "%A needs the sidecar" m)
+            Expect.isTrue (StacSearch.isSpicePose ProjectionMethod.Spice && StacSearch.isSpicePose ProjectionMethod.SpiceAimed) "both SPICE methods"
+        }
+
+        test "an other target is judged only when the catalog names exactly one" {
+            let t = DateTime(2026, 11, 2, 0, 0, 0, DateTimeKind.Utc)
+            Expect.isNone (StacSearch.catalogMbi true (catalogItem t "AFC1" None)) "no target: the sidecar's TARGET decides"
+            Expect.isNone (StacSearch.catalogMbi true (catalogItem t "AFC1" (Some [| "didymos"; "dimorphos" |]))) "two targets"
+        }
+
+        test "SpiceAimed is pre-checked only with exactly one catalog target" {
+            let t = DateTime(2026, 11, 2, 0, 0, 0, DateTimeKind.Utc)
+            let aimed = sphereScene ProjectionMethod.SpiceAimed
+            // the boresight turns to the sidecar's TARGET, which the catalog may not tell
+            Expect.isNone (StacSearch.precheck false aimed (catalogItem t "AFC1" None)) "no target"
+            Expect.isNone (StacSearch.precheck false aimed (catalogItem t "AFC1" (Some [| "didymos"; "dimorphos" |]))) "two targets"
+            Expect.isSome (StacSearch.precheck false aimed (catalogItem t "AFC1" (Some [| "didymos" |]))) "one target"
+            Expect.isSome (StacSearch.precheck false (sphereScene ProjectionMethod.Spice) (catalogItem t "AFC1" None)) "Spice does not aim"
+        }
+
+        test "only kernel coverage errors of the pre-check drop an item" {
+            Expect.isTrue (StacSearch.isKernelCoverage "SPICE has no position of HERA relative to DIDYMOS at ...") "spacecraft position"
+            Expect.isTrue (StacSearch.isKernelCoverage "SPICE cannot rotate HERA_AFC-1 to DIDYMOS_FIXED at ...") "attitude"
+            // may be the stand-in's: the sidecar names the target otherwise
+            Expect.isFalse (StacSearch.isKernelCoverage "SPICE cannot place the image's target X relative to DIDYMOS at ...") "target"
+            Expect.isFalse (StacSearch.isKernelCoverage "no SPICE frame known for instrument afc 1") "instrument spelling"
+        }
+
+        test "the stand-in image has the instrument's aspect ratio" {
+            let scene = sphereScene ProjectionMethod.Spice
+            Expect.equal (StacSearch.nominalSize scene "AFC1") (V2i(1000, 1000)) "AFC: square"
+            let hsh = StacSearch.nominalSize scene "HSH"
+            Expect.isLessThan hsh.Y hsh.X "HSH: wider than high"
+            Expect.equal (StacSearch.nominalSize scene "UNKNOWN") (V2i(1000, 1000)) "unknown instrument: square"
+        }
+
+        test "a page asks for at most maxPageSize items" {
+            let body (limit : int) = StacSearch.Json.searchBody { point = None; target = None; from = None; until = None; distanceKm = None; limit = limit }
+            Expect.stringContains (body 100) "\"limit\":100" "a small limit is the page size"
+            Expect.stringContains (body StacSearch.listLimit) (sprintf "\"limit\":%d" StacSearch.maxPageSize) "a large one is paged"
+        }
+
+        // The fake catalog's items are AFC1 frames of 2000-01-01, without footprint:
+        // no kernel places HERA then, so every pointing check fails.
+        test "with a SPICE method, images SPICE cannot place are counted without a download" {
+            withCatalog None (fun server ->
+                let filter : StacSearch.Filter =
+                    { serverUrl = server.ApiUrl; from = None; until = None; bounds = ImageFilter.bounds ImageFilter.initial
+                      incidence = Range1d(0.0, 180.0); otherTargets = false }
+                match (StacSearch.run filter StacSearch.listLimit (sphereScene ProjectionMethod.Spice) (fun () -> false) ignore).Result with
+                | Ok (Some dropped) ->
+                    Expect.equal (dropped.noSpiceCoverage + dropped.count) server.ItemCount "every item counted"
+                | other -> failtestf "expected a finished search, got %A" other
+                let downloads = server.Requests |> Array.filter (fun r -> r.path.StartsWith "/data/")
+                Expect.isEmpty downloads "no sidecar downloaded")
+        }
+
+        test "the time range is listed once, with progress, and reused by the next point" {
+            withCatalog None (fun server ->
+                StacSearch.clearListings ()
+                // a range of its own, so no other test's listing is reused
+                let filter : StacSearch.Filter =
+                    { serverUrl = server.ApiUrl; from = Some (DateTime(1999, 12, 31, 0, 0, 0, DateTimeKind.Utc)); until = None
+                      bounds = ImageFilter.bounds ImageFilter.initial; incidence = Range1d(0.0, 180.0); otherTargets = false }
+                let searches () = server.Requests |> Array.filter (fun r -> r.path = "/api/search") |> Array.length
+                let progress = ResizeArray<StacPreparation * int * int>()
+                let report = function
+                    | StacSearch.Preparing (phase, n, total) -> progress.Add((phase, n, total))
+                    | _ -> ()
+                let run (p : V3d) =
+                    match (StacSearch.run filter StacSearch.listLimit { sphereScene ProjectionMethod.Spice with point = p } (fun () -> false) report).Result with
+                    | Ok (Some _) -> ()
+                    | other -> failtestf "expected a finished search, got %A" other
+                run (V3d(390.0, 0.0, 0.0))
+                let first = searches ()
+                Expect.isTrue (progress |> Seq.exists (fun (phase, n, total) -> phase = Listing && n = server.ItemCount && total = server.ItemCount)) "the listing's progress, to its end"
+                Expect.isTrue (progress |> Seq.exists (fun (phase, _, _) -> phase = Prechecking)) "the pre-check's progress"
+                run (V3d(0.0, 390.0, 0.0))
+                // the footprint query is the point's own; the time range's pages are not asked again
+                Expect.equal (searches () - first) 1 "only the footprint query for the second point")
+        }
+
+        test "a new point stops the listing between pages" {
+            withCatalog None (fun server ->
+                StacSearch.clearListings ()
+                let filter : StacSearch.Filter =
+                    { serverUrl = server.ApiUrl; from = Some (DateTime(1999, 12, 30, 0, 0, 0, DateTimeKind.Utc)); until = None
+                      bounds = ImageFilter.bounds ImageFilter.initial; incidence = Range1d(0.0, 180.0); otherTargets = false }
+                let pages = ref 0
+                let report = function
+                    | StacSearch.Preparing (Listing, _, _) -> pages.Value <- pages.Value + 1
+                    | _ -> ()
+                // stale once the first page of the time range is in
+                match (StacSearch.run filter StacSearch.listLimit (sphereScene ProjectionMethod.Spice) (fun () -> pages.Value >= 1) report).Result with
+                | Ok None -> ()
+                | other -> failtestf "expected an abandoned search, got %A" other
+                Expect.equal pages.Value 1 "no page after the point went stale")
+        }
+
+        test "with an Mbi method, the sidecars are still downloaded" {
+            withCatalog None (fun server ->
+                let filter : StacSearch.Filter =
+                    { serverUrl = server.ApiUrl; from = None; until = None; bounds = ImageFilter.bounds ImageFilter.initial
+                      incidence = Range1d(0.0, 180.0); otherTargets = false }
+                match (StacSearch.run filter StacSearch.checkLimit (sphereScene ProjectionMethod.MbiBased) (fun () -> false) ignore).Result with
+                | Ok (Some _) -> ()
+                | other -> failtestf "expected a finished search, got %A" other
+                let downloads = server.Requests |> Array.filter (fun r -> r.path.StartsWith "/data/")
+                Expect.isNonEmpty downloads "the sidecars, as the attitude is in them")
+        }
+    ]
+
 let tests () =
     // All of it one at a time: the live tests in parallel hit the server at once and time
     // out, and the sign-in tests and the live ones share the session's credentials.
-    testSequenced (testList "STAC image search" [ offline; local; signIn; catalogCoverage; online ])
+    testSequenced (testList "STAC image search" [ offline; local; signIn; downloadDirectory; precheck; catalogCoverage; online ])

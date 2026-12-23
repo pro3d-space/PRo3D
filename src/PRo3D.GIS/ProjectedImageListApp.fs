@@ -83,11 +83,9 @@ module ProjectedImageListApp =
     /// would stay on screen until PRo3D is closed.
     let private dropStacImages (m : ProjectedImageListModel) =
         let m = endStacHover m
-        let cache =
-            let dir = Path.GetFullPath(PRo3D.GIS.StacSearch.cacheDirectory ())
-            if dir.EndsWith(string Path.DirectorySeparatorChar) then dir else dir + string Path.DirectorySeparatorChar
-        let fromCache (img : ProjectedImageModel) =
-            try Path.GetFullPath(img.texture).StartsWith(cache, StringComparison.OrdinalIgnoreCase) with _ -> false
+        // only files in PRo3D's item folders: the chosen folder may also hold the
+        // user's own images, which stay in the library
+        let fromCache (img : ProjectedImageModel) = PRo3D.GIS.StacSearch.isDownloaded img.texture
         // library images from the cache: added by earlier versions, which put
         // downloads into the library
         let gone =
@@ -98,6 +96,7 @@ module ProjectedImageListApp =
             images = if gone.IsEmpty then m.images else m.images |> IndexList.filter (fun img -> keep img.id)
             stacImages = HashMap.empty
             stack = m.stack |> IndexList.filter keep
+            hiddenInStack = m.hiddenInStack |> HashSet.filter keep
             selectedImage = m.selectedImage |> Option.filter keep
             hoveredImage = m.hoveredImage |> Option.filter keep
             stackDrag = m.stackDrag |> Option.filter (fun d -> keep d.image)
@@ -120,6 +119,12 @@ module ProjectedImageListApp =
                 // (the images selected or on the stack stay: their files are downloaded)
                 { m with stacSearch = { s with serverUrl = url; connection = Disconnected; candidates = IndexList.empty; query = None; status = StacSearchStatus.Idle; addWhenFetched = HashSet.empty; selectWhenFetched = None } }
                 |> keepStacHoverValid
+            | SetDownloadDirectory dir when dir = s.downloadDirectory || String.IsNullOrWhiteSpace dir -> m
+            | SetDownloadDirectory dir ->
+                // the results' sidecars were downloaded into the old folder: search
+                // again (the images selected or on the stack stay: absolute paths)
+                { m with stacSearch = { s with downloadDirectory = dir; candidates = IndexList.empty; query = None; status = StacSearchStatus.Idle; addWhenFetched = HashSet.empty; selectWhenFetched = None } }
+                |> keepStacHoverValid
             | Connect ->
                 match s.connection with
                 | Connected _ | Connecting | SigningIn _ -> m
@@ -127,7 +132,7 @@ module ProjectedImageListApp =
             | Disconnect ->
                 let status =
                     match s.status with
-                    | StacSearchStatus.Searching | StacSearchStatus.Checking _ -> StacSearchStatus.Idle
+                    | StacSearchStatus.Searching | StacSearchStatus.Preparing _ | StacSearchStatus.Checking _ -> StacSearchStatus.Idle
                     | other -> other
                 // the results go too: their downloads would need the sign-in just dropped
                 { m with stacSearch = { s with connection = Disconnected; status = status; candidates = IndexList.empty; query = None; addWhenFetched = HashSet.empty; selectWhenFetched = None } }
@@ -176,6 +181,8 @@ module ProjectedImageListApp =
                 { m with stacSearch = { s with query = Some q; status = StacSearchStatus.Searching; otherTargetsListed = 0 } }
             // the Query* answers of a search that is no longer the current one are
             // dropped: a newer point is being searched already
+            | QueryProgress (n, phase, progress, total) when s.query |> Option.exists (fun q -> q.seq = n) ->
+                { m with stacSearch = { s with status = StacSearchStatus.Preparing (phase, progress, total) } }
             | QueryListed (n, candidates, matched, listing, others) when s.query |> Option.exists (fun q -> q.seq = n) ->
                 { m with stacSearch = { s with status = StacSearchStatus.Checking (matched, 0, listing); candidates = IndexList.ofArray candidates
                                                otherTargetsListed = others } }
@@ -215,7 +222,7 @@ module ProjectedImageListApp =
                 | Result.Error e ->
                     { m with stacSearch = { s with status = StacSearchStatus.Failed e; candidates = IndexList.empty } }
                     |> keepStacHoverValid
-            | QueryListed _ | QueryChecked _ | QueryFinished _ ->
+            | QueryProgress _ | QueryListed _ | QueryChecked _ | QueryFinished _ ->
                 m
             // + : on the stack (and selected), not into the library. Already downloaded
             // (a hover preview): at once, no download.
@@ -288,8 +295,13 @@ module ProjectedImageListApp =
                     // a preview whose result is no longer listed (and that nothing else
                     // holds) is not kept
                     keepStacHoverValid m
+            // the trash icon asks first
+            | ClearCache -> { m with stacSearch = { s with confirmClearCache = true } }
+            | CancelClearCache -> { m with stacSearch = { s with confirmClearCache = false } }
             // the Viewer deletes the files; their images go from everywhere
-            | ClearCache -> dropStacImages m
+            | ConfirmClearCache ->
+                let m = { m with stacSearch = { s with confirmClearCache = false } }
+                dropStacImages m
             | ClearResults ->
                 { m with stacSearch = { s with candidates = IndexList.empty; query = None; status = StacSearchStatus.Idle } }
                 |> keepStacHoverValid
@@ -355,7 +367,9 @@ module ProjectedImageListApp =
                 images = images'
                 imageDirectory = Some directory
                 pendingStack = []
+                pendingHidden = []
                 stack = IndexList.Empty
+                hiddenInStack = HashSet.empty
                 stackDrag = None
                 hoveredImage = None
                 // the filters stay: they are shared with the Image Search (STAC)
@@ -373,6 +387,10 @@ module ProjectedImageListApp =
             { m with previewExpanded = not m.previewExpanded }
         | TogglePropertiesExpanded ->
             { m with propertiesExpanded = not m.propertiesExpanded }
+        | SetPanelTab tab ->
+            { m with panelTab = tab }
+        | ToggleSelectedImageDetached ->
+            { m with selectedImageDetached = not m.selectedImageDetached }
         | ToggleLibraryExpanded ->
             { m with libraryExpanded = not m.libraryExpanded }
         | ImageMessage (id, imageMessage) ->
@@ -399,9 +417,16 @@ module ProjectedImageListApp =
             // as the hover preview -- on an empty stack, until the next import
             { m with
                 stack = m.stack |> IndexList.filter ((<>) id)
+                hiddenInStack = m.hiddenInStack |> HashSet.remove id
                 hoveredImage = m.hoveredImage |> Option.filter ((<>) id) }
             // a downloaded STAC image only the stack held goes
             |> pruneStacImages
+        | ToggleHiddenInStack id ->
+            if not (ProjectedImageListModel.isInStack id m) then m
+            elif ProjectedImageListModel.isHidden id m then { m with hiddenInStack = HashSet.remove id m.hiddenInStack }
+            else { m with hiddenInStack = HashSet.add id m.hiddenInStack }
+        | ToggleProjectionsHidden ->
+            { m with projectionsHidden = not m.projectionsHidden }
         | MoveInStack (id, position) ->
             { m with stack = ProjectedImageListModel.moveInStack id position m.stack }
         | StackDragStart id when ProjectedImageListModel.isInStack id m ->
@@ -556,12 +581,129 @@ module ProjectedImageListApp =
                 | _ -> ()
             })
 
+    /// The trash icon's confirmation: which folder, and that only PRo3D's own item
+    /// folders in it go. Mounted beside signInDialog (ViewerGUI).
+    let clearCacheDialog (m : AdaptiveProjectedImageListModel) : DomNode<ProjectedImageListMessage> =
+        let s = m.stacSearch
+        let find (key : string) = sprintf "document.querySelector('.stac-clear-dimmer [data-stac=%s]')" key
+        Incremental.div AttributeMap.empty (
+            alist {
+                let! confirm = s.confirmClearCache
+                if confirm then
+                    let! dir = s.downloadDirectory
+                    yield div [
+                        clazz "stac-clear-dimmer"
+                        style "position: fixed; inset: 0; background: rgba(0,0,0,0.55); z-index: 20000; display: flex; align-items: center; justify-content: center"
+                    ] [
+                        div [style "width: 380px; background: #1b1c1d; color: #eee; border: 1px solid #555; border-radius: 6px; box-shadow: 0 8px 30px rgba(0,0,0,0.7); padding: 18px 20px; font-size: 14px"] [
+                            div [style "display: flex; align-items: center; gap: 8px; font-size: 16px; font-weight: bold"] [
+                                i [clazz "trash alternate outline icon"] []
+                                text "Delete the downloaded images?"
+                            ]
+                            div [style "color: #aaa; margin: 4px 0 12px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap"; attribute "title" dir] [
+                                text dir
+                            ]
+                            div [style "color: #ccc"] [
+                                text "Only the image folders PRo3D downloaded into this folder are deleted (named <item id>_<8 hex digits>). Other files and folders stay. Images on the projection stack or selected are removed from it; a search downloads them again."
+                            ]
+                            div [style "display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px"] [
+                                onBoot "setTimeout(() => document.getElementById('__ID__').focus(), 0);" (
+                                    button [
+                                        attribute "data-stac" "cancel"; clazz "ui button"
+                                        clientEvent "onkeydown" (sprintf "if (event.key === 'Escape') { event.preventDefault(); %s.click(); }" (find "cancel"))
+                                        onClick (fun _ -> StacMessage CancelClearCache)
+                                    ] [ text "Cancel" ])
+                                button [clazz "ui red button"; onClick (fun _ -> StacMessage ConfirmClearCache)] [ text "Delete" ]
+                            ]
+                        ]
+                    ]
+            })
+
     let selectedImage (m : AdaptiveProjectedImageListModel) =
         adaptive {
             match! m.selectedImage with
             | None -> return None
             | Some id -> return! tryFindAdaptive id m
         }
+
+    /// Sub-headers inside a section (Filters, Selected Image): lighter than the
+    /// section titles -- not bold, a bit smaller, slightly gray.
+    let subHeaderStyle = "font-weight: normal; font-size: 0.92em; color: rgba(255,255,255,0.75)"
+
+    /// A sub-section inside a section: a caret header in the sub-header style
+    /// (like Filters and Images) that folds `content` away.
+    let private subFold (title : string) (expanded : aval<bool>) (toggle : ProjectedImageListMessage) (content : DomNode<ProjectedImageListMessage>) =
+        let header =
+            tr [] [
+                th [style subHeaderStyle] [
+                    Incremental.span
+                        (AttributeMap.ofList [style "cursor: pointer"; onClick (fun _ -> toggle)])
+                        (alist {
+                            let! expanded = expanded
+                            yield i [clazz (if expanded then "caret down icon" else "caret right icon")] []
+                            yield text title
+                        })
+                ]
+            ]
+        div [] [
+            table [clazz "ui celled striped inverted table unstackable"; style "margin: 0"] [
+                tbody [] [ header ]
+            ]
+            // content built once, re-yielded on unfold
+            Incremental.div AttributeMap.empty (
+                alist {
+                    let! expanded = expanded
+                    if expanded then yield content
+                })
+        ]
+
+    /// The Selected Image section: Preview Image (the 2D preview) and Properties
+    /// (its edit parameters), each folding on its own -- or a note when nothing
+    /// is selected.
+    let selectedImagePanel
+        (m : AdaptiveProjectedImageListModel)
+        (showDOM : AdaptiveProjectedImageModel -> DomNode<ImageMessage>)
+        (showRelative2DImage : aval<Option<AdaptiveProjectedImageModel>> -> DomNode<ProjectedImageListMessage>) =
+        let selected = selectedImage m
+        let hasSelection = selected |> AVal.map Option.isSome
+        // the surface ignores Data/Tone/False Colour while it shows the original
+        // pixels: say so where they are edited, with the switch at hand
+        let originalPixelsHint =
+            Incremental.div AttributeMap.empty (
+                alist {
+                    let! adjusted = m.useTransferFunction
+                    if not adjusted then
+                        yield div [style "display: flex; align-items: center; gap: 8px; margin: 4px 0 8px 0; padding: 6px 8px; border: 1px solid rgba(255,255,255,0.15); border-radius: 4px"] [
+                            i [clazz "exclamation triangle icon"; style "color: #e3b341; margin: 0"] []
+                            span [style "flex: 1"] [ text "Image adjustments are off: these settings only change the preview, not the projection." ]
+                            button [clazz "ui mini button"; style "flex-shrink: 0"; onClick (fun _ -> ToggleTransferFunction)] [ text "Apply image adjustments" ]
+                        ]
+                })
+        // built once: binding on the selection would rebuild the preview's render
+        // control on every click; it follows `selected` itself
+        let preview = div [style "width: 100%"] [showRelative2DImage selected]
+        let properties =
+            Incremental.div AttributeMap.empty (
+                alist {
+                    match! selected with
+                    | Some img ->
+                        yield originalPixelsHint
+                        yield showDOM img |> UI.map (fun msg -> ProjectedImageListMessage.ImageMessage (img.id, msg))
+                    | None -> ()
+                })
+        let sections =
+            div [] [
+                subFold "Preview Image" m.previewExpanded TogglePreviewExpanded preview
+                subFold "Properties" m.propertiesExpanded TogglePropertiesExpanded properties
+            ]
+        Incremental.div AttributeMap.empty (
+            alist {
+                let! hasSelection = hasSelection
+                if hasSelection then
+                    yield sections
+                else
+                    yield div [style "padding: 5px; font-style: italic"] [text "No image is currently selected"]
+            })
 
     let view 
         (m : AdaptiveProjectedImageListModel)
@@ -607,10 +749,6 @@ module ProjectedImageListApp =
 
         let accordion (text' : string) icon active styling content' =
             accordion' (text text') icon active styling content'
-
-        /// Sub-headers inside a section (Filters, Selected Image): lighter than the
-        /// section titles -- not bold, a bit smaller, slightly gray.
-        let subHeaderStyle = "font-weight: normal; font-size: 0.92em; color: rgba(255,255,255,0.75)"
 
         let isInStack (id : Guid) =
             m.stack.Content |> AVal.map (IndexList.exists (fun _ i -> i = id))
@@ -670,13 +808,36 @@ module ProjectedImageListApp =
         /// first (what you see on the surface wins at the top). Reorder by
         /// dragging a row onto another (stackDragDrop) or with the arrows;
         /// add/remove from the library.
+        /// The eye icon of the header and of each row (docs/ProjectedImageVisibility.md),
+        /// as for annotations, surfaces and scene objects: open eye = shown.
+        let eyeIcon (hidden : aval<bool>) (titleShown : string) (titleHidden : string) (msg : ProjectedImageListMessage) =
+            Incremental.i (
+                amap {
+                    let! hidden = hidden
+                    yield clazz (if hidden then "hide icon" else "unhide icon")
+                    yield style "cursor: pointer"
+                    yield attribute "title" (if hidden then titleHidden else titleShown)
+                    yield onClick (fun _ -> msg)
+                } |> AttributeMap.ofAMap) AList.empty
+
+        /// The stack header's eye: every projection off / on (P in the 3D view too)
+        let allProjectionsEye =
+            eyeIcon m.projectionsHidden
+                "hide all projections (P in the 3D view)"
+                "all projections are hidden: show them (P in the 3D view)"
+                ToggleProjectionsHidden
+
         let stackPanel =
             Incremental.div (AttributeMap.ofList [ attribute "style" $"border: 2px solid black; margin-top: 10px" ]) (
                 alist {
                     let! stack = m.stack.Content
                     let count = stack.Count
-                    yield div [attribute "style" $"display: flex; font-weight: bold; border-bottom: 2px solid black; background: black; padding: 5px"] [
-                        text (sprintf "Projection Stack (%d/%d)" count ProjectedImages.maxCount)
+                    let headerText =
+                        m.projectionsHidden |> AVal.map (fun hidden ->
+                            sprintf "Projection Stack (%d/%d)%s" count ProjectedImages.maxCount (if hidden then " \u2013 all hidden" else ""))
+                    yield div [attribute "style" $"display: flex; align-items: center; gap: 6px; font-weight: bold; border-bottom: 2px solid black; background: black; padding: 5px"] [
+                        div [style "flex: 1"] [ Incremental.text headerText ]
+                        allProjectionsEye
                     ]
                     if count = 0 then
                         yield div [attribute "style" "padding: 5px; font-style: italic; color: white"] [
@@ -696,6 +857,7 @@ module ProjectedImageListApp =
                             // the selected image is highlighted, as in the library and the
                             // Image Search list: all three show the one selectedImage
                             let selected = m.selectedImage |> AVal.map (fun sel -> sel = Some id)
+                            let hidden = m.hiddenInStack |> ASet.contains id
                             let rowAttributes =
                                 AttributeMap.union
                                     (AttributeMap.ofList [
@@ -711,12 +873,16 @@ module ProjectedImageListApp =
                             let nameAttributes =
                                 amap {
                                     let! selected = selected
-                                    yield style "flex: 1; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis"
+                                    let! hidden = hidden
+                                    // a hidden image's name is dimmed, like its eye says
+                                    let dim = if hidden then "; opacity: 0.45" else ""
+                                    yield style $"flex: 1; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis{dim}"
                                     yield attribute "title" (if selected then "click to deselect" else "click to select")
                                     yield onClick (fun _ -> SelectImage id)
                                 } |> AttributeMap.ofAMap
                             yield Incremental.div rowAttributes (AList.ofList [
                                 i [clazz "bars icon"; style "cursor: grab; opacity: 0.6"; attribute "title" "drag to reorder"] []
+                                eyeIcon hidden "hide this projection" "hidden: show this projection" (ToggleHiddenInStack id)
                                 i [clazz "arrow up icon"; style "cursor: pointer"; onClick (fun _ -> MoveInStack (id, stackPos + 1))] []
                                 i [clazz "arrow down icon"; style "cursor: pointer"; onClick (fun _ -> MoveInStack (id, stackPos - 1))] []
                                 i [clazz "remove icon"; style "cursor: pointer"; onClick (fun _ -> RemoveFromStack id)] []
@@ -972,78 +1138,6 @@ module ProjectedImageListApp =
                     })
             ]
 
-        /// A sub-section inside a section: a caret header in the sub-header style
-        /// (like Filters and Images) that folds `content` away.
-        let subFold (title : string) (expanded : aval<bool>) (toggle : ProjectedImageListMessage) (content : DomNode<ProjectedImageListMessage>) =
-            let header =
-                tr [] [
-                    th [style subHeaderStyle] [
-                        Incremental.span
-                            (AttributeMap.ofList [style "cursor: pointer"; onClick (fun _ -> toggle)])
-                            (alist {
-                                let! expanded = expanded
-                                yield i [clazz (if expanded then "caret down icon" else "caret right icon")] []
-                                yield text title
-                            })
-                    ]
-                ]
-            div [] [
-                table [clazz "ui celled striped inverted table unstackable"; style "margin: 0"] [
-                    tbody [] [ header ]
-                ]
-                // content built once, re-yielded on unfold
-                Incremental.div AttributeMap.empty (
-                    alist {
-                        let! expanded = expanded
-                        if expanded then yield content
-                    })
-            ]
-
-        /// The Selected Image section: Preview Image (the 2D preview) and Properties
-        /// (its edit parameters), each folding on its own -- or a note when nothing
-        /// is selected.
-        let selectedImageContent =
-            let selected = selectedImage m
-            let hasSelection = selected |> AVal.map Option.isSome
-            // the surface ignores Data/Tone/False Colour while it shows the original
-            // pixels: say so where they are edited, with the switch at hand
-            let originalPixelsHint =
-                Incremental.div AttributeMap.empty (
-                    alist {
-                        let! adjusted = m.useTransferFunction
-                        if not adjusted then
-                            yield div [style "display: flex; align-items: center; gap: 8px; margin: 4px 0 8px 0; padding: 6px 8px; border: 1px solid rgba(255,255,255,0.15); border-radius: 4px"] [
-                                i [clazz "exclamation triangle icon"; style "color: #e3b341; margin: 0"] []
-                                span [style "flex: 1"] [ text "Image adjustments are off: these settings only change the preview, not the projection." ]
-                                button [clazz "ui mini button"; style "flex-shrink: 0"; onClick (fun _ -> ToggleTransferFunction)] [ text "Apply image adjustments" ]
-                            ]
-                    })
-            // built once: binding on the selection would rebuild the preview's render
-            // control on every click; it follows `selected` itself
-            let preview = div [style "width: 100%"] [showRelative2DImage selected]
-            let properties =
-                Incremental.div AttributeMap.empty (
-                    alist {
-                        match! selected with
-                        | Some img ->
-                            yield originalPixelsHint
-                            yield showDOM img |> UI.map (fun msg -> ProjectedImageListMessage.ImageMessage (img.id, msg))
-                        | None -> ()
-                    })
-            let sections =
-                div [] [
-                    subFold "Preview Image" m.previewExpanded TogglePreviewExpanded preview
-                    subFold "Properties" m.propertiesExpanded TogglePropertiesExpanded properties
-                ]
-            Incremental.div AttributeMap.empty (
-                alist {
-                    let! hasSelection = hasSelection
-                    if hasSelection then
-                        yield sections
-                    else
-                        yield div [style "padding: 5px; font-style: italic"] [text "No image is currently selected"]
-                })
-
         // ---- image lists: the library's and the Image Search's share one layout ------
 
         /// One column of an image list: its width (shared by header and rows, so they
@@ -1053,6 +1147,14 @@ module ProjectedImageListApp =
             let border = if separator then $"border-right: 1px solid {borderColor}; " else ""
             attribute "style" $"{cursor}width: {width}px; flex-shrink: 0; {height}; {border}display: flex; justify-content: center; align-items: center; overflow: hidden; white-space: nowrap;"
         let listRowHeight = "height: 44px"
+        /// The name line's copy icon (right end): copies the file name, not the
+        /// click's select (Clipboard.copyOnClick stops it).
+        let copyIconClass = "copy outline icon"
+        let copyFileNameIcon (fileName : string) =
+            i [clazz copyIconClass
+               style "cursor: pointer; opacity: 0.6; flex-shrink: 0; margin: 0 0 0 6px"
+               attribute "title" (sprintf "copy the file name (%s)" fileName)
+               clientEvent "onclick" (Clipboard.copyOnClick fileName copyIconClass)] []
         let listHeaderHeight = "padding: 5px 0"
         let wPreview, wAdd, wFlyTo, wInstrument, wDistance, wDate, wResolution = 44, 32, 56, 70, 84, 110, 84
 
@@ -1180,7 +1282,10 @@ module ProjectedImageListApp =
                 }))
             /// the status line: a few words, and the whole story for its tooltip
             let status =
-                (s.query, s.status, s.otherTargetsListed) |||> AVal.map3 (fun query status others ->
+                // with a SPICE method only the candidates the pre-check kept are
+                // checked, far fewer than `matched` (StacSearch.run)
+                let othersAndToCheck = AVal.map2 (fun o c -> o, c) s.otherTargetsListed (AList.count s.candidates)
+                (s.query, s.status, othersAndToCheck) |||> AVal.map3 (fun query status (others, toCheck) ->
                     let at =
                         query |> Option.map (fun q -> sprintf "%.4f°E %.4f°N (%s)" q.lon q.lat q.body)
                     // the short line's optional parts
@@ -1212,12 +1317,18 @@ module ProjectedImageListApp =
                     match status, at with
                     | StacSearchStatus.Searching, Some at ->
                         "searching ...", sprintf "searching at %s ..." at
+                    | StacSearchStatus.Preparing (Listing, n, total), Some at ->
+                        sprintf "listing %d/%d ..." n total,
+                        sprintf "listing the catalog's images of the time range for %s: %d of %d (once per catalog and time range) ..." at n total
+                    | StacSearchStatus.Preparing (Prechecking, n, total), Some at ->
+                        sprintf "checking pointing %d/%d ..." n total,
+                        sprintf "checking which of %d image(s) show %s, from their catalog entries (no download): %d done ..." total at n
                     | StacSearchStatus.Checking (matched, n, ByFootprint), Some at ->
-                        sprintf "checking %d/%d ..." n matched,
-                        sprintf "checking %d of %d footprint(s)%s at %s ..." n (matched - others) ofOthers at
+                        sprintf "checking %d/%d ..." n toCheck,
+                        sprintf "checking %d of %d image(s) that may show %s, of %d footprint(s)%s ..." n toCheck at (matched - others) ofOthers
                     | StacSearchStatus.Checking (matched, n, WithoutFootprint), Some at ->
-                        sprintf "checking %d/%d by pointing ..." n matched,
-                        sprintf "no footprint at %s -- checking the pointing of %d of %d image(s) without footprint%s ..." at n (matched - others) ofOthers
+                        sprintf "checking %d/%d by pointing ..." n toCheck,
+                        sprintf "no footprint at %s -- checking the pointing of %d of %d image(s) that may show it, of %d without footprint%s ..." at n toCheck (matched - others) ofOthers
                     | StacSearchStatus.Found (matched, kept, ByFootprint, dropped), Some at ->
                         sprintf "%d images%s" kept
                             (tags ([ dropped.unresolvedListed > 0, sprintf "%d red" dropped.unresolvedListed ]
@@ -1298,16 +1409,20 @@ module ProjectedImageListApp =
                             let! selected = m.selectedImage
                             let selected = image.IsSome && selected = image
                             let background = if selected then "rgba(33,133,208,0.6)" else "#333"
-                            yield style $"cursor: pointer; padding: 0 5px; border-bottom: 1px solid {borderColor}; background: {background}; color: {nameColor}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis"
+                            yield style $"cursor: pointer; padding: 0 5px; border-bottom: 1px solid {borderColor}; background: {background}; color: {nameColor}; display: flex; align-items: center"
                             yield attribute "title" (if selected then "click to deselect" else "click to select (downloads the image)")
                             yield onClick (fun _ -> StacMessage (SelectCandidate id))
                         }))
                         (AList.ofList [
-                            yield text c.title
-                            // the catalog's target, when it is another body
-                            match c.otherTarget with
-                            | Some targets -> yield span [style "color: #999; font-weight: normal"] [text (sprintf " · %s" targets)]
-                            | None -> ()
+                            span [style "flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis"] [
+                                yield text c.title
+                                // the catalog's target, when it is another body
+                                match c.otherTarget with
+                                | Some targets -> yield span [style "color: #999; font-weight: normal"] [text (sprintf " · %s" targets)]
+                                | None -> ()
+                            ]
+                            // the image's file name, as it is saved when downloaded
+                            copyFileNameIcon (PRo3D.GIS.StacSearch.fileName c.assets.image)
                         ])
                     div [attribute "style" "display: flex; font-weight: bold"] [
                         div [cell wPreview true] [
@@ -1366,6 +1481,39 @@ module ProjectedImageListApp =
                                 yield style (inputStyle "100%")
                                 yield onChange (fun u -> StacMessage (SetServerUrl (u.Trim())))
                             }))
+                        ]
+                    PRo3D.Core.UI.rowWithTip "Download Directory:"
+                        "Where the downloaded images and sidecars go, one folder per image. Default: the temp folder (PRo3D\\stac). Remembered for the next session. The folder icon opens it."
+                        [
+                            div [style "display: flex; align-items: center; gap: 8px; min-width: 0; border: 1px solid rgba(255,255,255,0.15); border-radius: .28571429rem; background: rgba(255,255,255,0.03);"] [
+                                // as the surfaces' folder icon: opens the folder the files land in
+                                Incremental.i
+                                    (AttributeMap.ofAMap (amap {
+                                        let! dir = s.downloadDirectory
+                                        yield clazz "folder icon"
+                                        yield style "cursor: pointer; flex-shrink: 0; margin: 0 0 0 6px"
+                                        yield attribute "title" (sprintf "open %s" dir)
+                                        yield clientEvent "onclick" (Electron.openPath dir)
+                                    }))
+                                    AList.empty
+                                button [clazz "ui button tiny"
+                                        style "flex-shrink: 0; margin: -1px 0"
+                                        Dialogs.onChooseDirectory (Guid.NewGuid()) (fun (_, chosen) -> StacMessage (SetDownloadDirectory chosen))
+                                        clientEvent "onclick" jsImportDialog] [
+                                    text "Download Directory"
+                                ]
+                                // long paths are cut off; the tooltip shows the whole one
+                                Incremental.div
+                                    (AttributeMap.ofAMap (amap {
+                                        yield style "flex: 1; min-width: 0; padding-right: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap"
+                                        let! root = s.downloadDirectory
+                                        yield attribute "title" root
+                                    }))
+                                    (alist {
+                                        let! root = s.downloadDirectory
+                                        yield text root
+                                    })
+                            ]
                         ]
                     PRo3D.Core.UI.rowWithTip "Connection:"
                         "Off at start: nothing is sent to the catalog until you connect (or select the Image Search tool). If the catalog wants a sign-in, a dialog asks for it; the password is kept for this session only."
@@ -1440,7 +1588,7 @@ module ProjectedImageListApp =
                         })
                     i [clazz "eraser icon"; style "cursor: pointer"; attribute "title" "clear the results"; onClick (fun _ -> StacMessage ClearResults)] []
                     i [clazz "trash alternate outline icon"; style "cursor: pointer"
-                       attribute "title" "delete the downloaded images and sidecars (%TEMP%\\PRo3D\\stac); a search downloads them again"
+                       attribute "title" "delete the downloaded images and sidecars (the image folders in the Download Directory; asks first); a search downloads them again"
                        onClick (fun _ -> StacMessage ClearCache)] []
                 ]
                 // the hovered row's overview, large, over the image column (its
@@ -1515,11 +1663,15 @@ module ProjectedImageListApp =
                                         (AttributeMap.ofAMap (amap {
                                             let! selected = m.selectedImage |> AVal.map (fun sel -> sel = Some id)
                                             let background = if selected then "rgba(33,133,208,0.6)" else "#333"
-                                            yield style $"cursor: pointer; padding: 0 5px; border-bottom: 1px solid {borderColor}; background: {background}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis"
+                                            yield style $"cursor: pointer; padding: 0 5px; border-bottom: 1px solid {borderColor}; background: {background}; display: flex; align-items: center"
                                             yield attribute "title" (if selected then "click to deselect" else "click to select")
                                             yield onClick (fun _ -> SelectImage id)
                                         }))
-                                        (AList.single (Incremental.text (image.texture |> AVal.map Path.GetFileName)))
+                                        (alist {
+                                            let! fileName = image.texture |> AVal.map Path.GetFileName
+                                            yield span [style "flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis"] [ text fileName ]
+                                            yield copyFileNameIcon fileName
+                                        })
                                     div [attribute "style" "display: flex; font-weight: bold"]
                                         [
                                             // a thumbnail of the file (LibraryThumbnails, rendered on request)
@@ -1670,38 +1822,33 @@ module ProjectedImageListApp =
                         ] [ text label ]
                 })
 
-        let content =
-            // no scroller of its own: the page scrolls. A max-height here left an empty
-            // strip at the bottom of the tab, under which the panel scrolled away.
-            // Leaving the panel ends any hover: a row that vanished under the mouse
-            // (removed, re-listed) never gets its own mouseleave.
-            div [style "color: white;"; onMouseLeave (fun _ -> ClearHover)] [
+        // ---- tabs ------------------------------------------------------------------------
 
-                // stays at the top while the panel scrolls (.pro3d-info-bar, semui-overrides.css)
-                div [clazz "pro3d-info-bar"] [
-                    // underlined: the term has a tooltip saying where the kernel is set
-                    text "ensure that the correct "
-                    span [style "text-decoration: underline; text-underline-offset: 2px; cursor: help"
-                          attribute "title" "Load it in the top bar: Load SPICE kernel, next to Reference System"] [
-                        text "SPICE kernel"
-                    ]
-                    text " is set for the image projection"
-                ]
-
-                // the loaded frames kernel and the instrument kernel disagree on an
-                // instrument's axes (set by the Viewer when a kernel is loaded)
-                Incremental.div AttributeMap.empty (alist {
-                    let! w = m.frameKernelWarning
-                    match w with
-                    | Some w ->
-                        yield div [clazz "ui small warning message"; style "margin: 4px 0; padding: 6px 8px; color: #573a08"] [
-                            i [clazz "exclamation triangle icon"] []
-                            text w
+        /// Selected Image: its content, or -- while the arrow shows it beside the main
+        /// view -- a note saying so. Unmounted while detached: the 2D preview is a render
+        /// control and must exist only once.
+        let selectedImageTab =
+            let panel = selectedImagePanel m showDOM showRelative2DImage
+            Incremental.div AttributeMap.empty (
+                alist {
+                    let! detached = m.selectedImageDetached
+                    if detached then
+                        yield div [clazz "pro3d-pi-detached-note"] [
+                            i [clazz "arrow left icon"] []
+                            span [style "flex: 1"] [
+                                text "The selected image is shown in the main view, beside this panel, so you can work in the other tabs while looking at it."
+                            ]
+                            button [clazz "ui mini button"; style "flex-shrink: 0"; onClick (fun _ -> ToggleSelectedImageDetached)] [
+                                text "Show it here"
+                            ]
                         ]
-                    | None -> ()
+                    else
+                        yield panel
                 })
 
-                accordion "Projection Settings" "settings" false (style "margin-top: 6px") [
+        let settingsTab =
+            div [] [
+                accordion "Projection Settings" "settings" true (style "margin-top: 6px") [
                     Html.table [
                         // the whole stack, or one image at a time
                         settingRow "Projection:"
@@ -1752,7 +1899,10 @@ module ProjectedImageListApp =
                 accordion "Instrument Settings" "camera" false (style "margin-top: 6px") [
                     InstrumentFovApp.view m.instrumentFovs |> UI.map InstrumentFovMessage
                 ]
+            ]
 
+        let imagesTab =
+            div [] [
                 // shared by the library and the Image Search (STAC): one set of filters,
                 // applied by the same rules to both (ImageFilter.passes)
                 accordion' filtersTitle "filter" false (style "margin-top: 6px") [
@@ -1762,11 +1912,7 @@ module ProjectedImageListApp =
                     filterPanel
                 ]
 
-                accordion "Selected Image" "image" false (style "margin-top: 6px") [
-                    selectedImageContent
-                ]
-
-                accordion "Image Library" "images" false (style "margin-top: 6px") [
+                accordion "Image Library" "images" true (style "margin-top: 6px") [
                     importBox
                     // flows with the page: nothing pinned, no scroll area of its own
                     imagesPanel
@@ -1775,11 +1921,140 @@ module ProjectedImageListApp =
                 accordion "Image Search (STAC)" "search" false (style "margin-top: 6px") [
                     stacPanel
                 ]
-
-                accordion "Projected Images" "layer group" false (style "margin-top: 6px") [
-                    stackPanel
-                ]
             ]
-            
+
+        // no sub-sections: the stack is the whole tab
+        let projectedImagesTab = div [] [ stackPanel ]
+
+        let tabLabel (tab : ProjectedImagesTab) =
+            match tab with
+            | ProjectedImagesTab.SelectedImage   -> "Selected Image", "image"
+            | ProjectedImagesTab.Settings        -> "Settings", "settings"
+            | ProjectedImagesTab.Images          -> "Images", "images"
+            | ProjectedImagesTab.ProjectedImages -> "Projected Images", "layer group"
+
+        /// One tab of the strip: icon over label. The Selected Image tab also carries
+        /// the arrow that shows it beside the main view -- a sibling of the clickable
+        /// part, so clicking the arrow does not also open the tab.
+        let tabButton (tab : ProjectedImagesTab) =
+            let label, icon = tabLabel tab
+            let attributes =
+                amap {
+                    let! current = m.panelTab
+                    yield clazz (if current = tab then "pro3d-pi-tab active" else "pro3d-pi-tab")
+                } |> AttributeMap.ofAMap
+            let main =
+                div [clazz "pro3d-pi-tab-main"; onClick (fun _ -> SetPanelTab tab); attribute "title" label] [
+                    i [clazz (icon + " icon")] []
+                    div [clazz "pro3d-pi-tab-label"] [text label]
+                ]
+            match tab with
+            | ProjectedImagesTab.SelectedImage ->
+                let arrowAttributes =
+                    amap {
+                        let! detached = m.selectedImageDetached
+                        yield clazz (if detached then "pro3d-pi-detach active" else "pro3d-pi-detach")
+                        yield attribute "title" (
+                            if detached then "Shown in the main view, beside this panel. Click to show it in this tab again."
+                            else "Show the selected image in the main view, beside this panel, to look at it while working in the other tabs")
+                        yield onClick (fun _ -> ToggleSelectedImageDetached)
+                    } |> AttributeMap.ofAMap
+                Incremental.div attributes (AList.ofList [
+                    Incremental.div arrowAttributes (AList.single (i [clazz "arrow left icon"] []))
+                    main
+                ])
+            | _ -> Incremental.div attributes (AList.single main)
+
+        /// A tab's content: always mounted (accordions, scroll and inputs keep their
+        /// state), hidden while another tab is open.
+        let tabPane (tab : ProjectedImagesTab) (content : DomNode<ProjectedImageListMessage>) =
+            let attributes =
+                amap {
+                    let! current = m.panelTab
+                    yield clazz "pro3d-pi-pane"
+                    yield style (if current = tab then "" else "display: none")
+                } |> AttributeMap.ofAMap
+            Incremental.div attributes (AList.single content)
+
+        let content =
+            // no scroller of its own: the page scrolls. A max-height here left an empty
+            // strip at the bottom of the tab, under which the panel scrolled away.
+            // Leaving the panel ends any hover: a row that vanished under the mouse
+            // (removed, re-listed) never gets its own mouseleave.
+            div [style "color: white;"; onMouseLeave (fun _ -> ClearHover)] [
+
+                // info bar and tabs stay at the top while the panel scrolls
+                div [clazz "pro3d-pi-header"] [
+                    div [clazz "pro3d-info-bar"] [
+                        // underlined: the term has a tooltip saying where the kernel is set
+                        text "ensure that the correct "
+                        span [style "text-decoration: underline; text-underline-offset: 2px; cursor: help"
+                              attribute "title" "Load it in the top bar: Load SPICE kernel, next to Reference System"] [
+                            text "SPICE kernel"
+                        ]
+                        text " is set for the image projection"
+                    ]
+
+                    // the loaded frames kernel and the instrument kernel disagree on an
+                    // instrument's axes (set by the Viewer when a kernel is loaded)
+                    Incremental.div AttributeMap.empty (alist {
+                        let! w = m.frameKernelWarning
+                        match w with
+                        | Some w ->
+                            yield div [clazz "ui small warning message"; style "margin: 4px 0; padding: 6px 8px; color: #573a08"] [
+                                i [clazz "exclamation triangle icon"] []
+                                text w
+                            ]
+                        | None -> ()
+                    })
+
+                    div [clazz "pro3d-pi-tabs"] (ProjectedImagesTab.all |> List.map tabButton)
+                ]
+
+                tabPane ProjectedImagesTab.SelectedImage   selectedImageTab
+                tabPane ProjectedImagesTab.Settings        settingsTab
+                tabPane ProjectedImagesTab.Images          imagesTab
+                tabPane ProjectedImagesTab.ProjectedImages projectedImagesTab
+            ]
+
 
         require Html.semui (content)
+
+    /// The Selected Image tab shown in the main view (`?page=render`), along its edge
+    /// next to the docked panels, while its arrow is on. The caller decides when it is
+    /// shown (the arrow on and the Projected Images panel in the window layout).
+    let selectedImageOverlay
+        (m : AdaptiveProjectedImageListModel)
+        (showDOM : AdaptiveProjectedImageModel -> DomNode<ImageMessage>)
+        (showRelative2DImage : aval<Option<AdaptiveProjectedImageModel>> -> DomNode<ProjectedImageListMessage>) =
+        let fileName =
+            selectedImage m |> AVal.bind (function
+                | Some img -> img.texture |> AVal.map Path.GetFileName
+                | None -> AVal.constant "")
+        // Clicks, the wheel and keys must not reach the render body underneath: it starts
+        // a camera drag on mousedown, opens the context menu on right click and deletes
+        // the selected annotation on Delete. mouseup is let through: a drag started in
+        // the render view and released over the panel must still end (EndDragging).
+        // Of the keys only Delete (46) is stopped: Ctrl+Z/Y/S must still reach the body's
+        // shortcut handler (Events.onCtrlShortcutOrDelete).
+        require Html.semui (
+            onBoot "$('#__ID__').on('mousedown click dblclick contextmenu wheel', function(e) { e.stopPropagation(); }).on('keydown', function(e) { if (e.keyCode === 46) e.stopPropagation(); });" (
+                div [clazz "pro3d-selected-image-overlay"] [
+                    div [clazz "pro3d-selected-image-overlay-header"] [
+                        i [clazz "image icon"] []
+                        span [style "font-weight: bold; flex-shrink: 0"] [text "Selected Image"]
+                        Incremental.span
+                            (AttributeMap.ofList [clazz "pro3d-selected-image-overlay-name"])
+                            (AList.single (Incremental.text fileName))
+                        div [clazz "pro3d-pi-detach active"
+                             attribute "title" "Show the selected image in the Projected Images panel again"
+                             onClick (fun _ -> ToggleSelectedImageDetached)] [
+                            i [clazz "arrow right icon"] []
+                        ]
+                    ]
+                    div [clazz "pro3d-selected-image-overlay-body"] [
+                        selectedImagePanel m showDOM showRelative2DImage
+                    ]
+                ]
+            )
+        )

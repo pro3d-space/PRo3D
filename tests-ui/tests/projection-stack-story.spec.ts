@@ -1,6 +1,6 @@
 import { test, expect, BrowserContext, ElementHandle, Frame, Page } from "@playwright/test";
-import { config, derivedScene, fixture, launchPro3d, Pro3d, surfaceShadersReady } from "../src/pro3d";
-import { diffPng, litFraction, streamLive } from "../src/image";
+import { config, derivedScene, fixture, launchPro3d, liveShot, Pro3d, surfaceShadersReady } from "../src/pro3d";
+import { diffPng, litFraction } from "../src/image";
 import { Video } from "../src/video";
 import * as fs from "fs";
 import * as os from "os";
@@ -181,8 +181,8 @@ async function frameOf(main: Page, page: string): Promise<Frame> {
 /** Waits until the render view shows the surface (not the splash, not empty). */
 async function surfaceVisible(ui: Ui) {
     await expect.poll(async () => {
-        const s = await viewShot(ui);
-        return streamLive(s) && litFraction(s) > 0.003;
+        const { shot, ready } = await liveShot(ui.render, () => viewShot(ui));
+        return ready && litFraction(shot) > 0.003;
     }, { timeout: 600_000, intervals: [3000] }).toBe(true);
 }
 
