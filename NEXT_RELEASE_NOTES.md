@@ -14,4 +14,6 @@ release folds them into `PRODUCT_RELEASE_NOTES.md`.
   and an empty list (docs/Build-Deploy-System.md).
 
 ## Pending
+- Main menu: **menu lists no longer run off the bottom of the window** — every list of the top-left main menu (e.g. *Extras*, *Layout > Reopen Panel*) is capped to the space below it and scrolls when it is longer (docs/MainMenu.md)
+- Annotations: **Shift+click in the annotation list selects every annotation between the last clicked one and the clicked one**; a plain click on a name now starts a fresh selection, as a click in the 3D view does (docs/AnnotationList.md)
 - Render views: **PRo3D boot screen instead of the Aardvark splash**: while a render view connects it shows the PRo3D logo on the viewer's own background, a "powered by Aardvark" credit, a hint naming the key that reloads the page, and a thin progress bar (#789, docs/LoadingScreen.md)
