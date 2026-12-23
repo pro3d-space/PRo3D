@@ -25,7 +25,7 @@ div.aardvark > div.loader {
     background-size: min(760px, 72%) auto;
     background-position: center center;
     background-repeat: no-repeat;
-    /* lets the refresh button below follow the artwork's size (cqw/cqh) */
+    /* lets the refresh hint below follow the artwork's size (cqw/cqh) */
     container-type: size;
 }
 
@@ -67,7 +67,7 @@ div.aardvark > div.loader::after {
     }
 }
 
-/* "Refresh" button under the artwork (added by pro3d-loader.js). The artwork is
+/* "Refresh F5" hint under the artwork (added by pro3d-loader.js). The artwork is
    centred and min(760px, 72%) wide at an aspect of 1160:752, so its lower edge
    sits half of that height, min(760px, 72cqw) * 376/1160, below the centre. */
 div.aardvark > div.loader > .pro3d-loader-refresh {
@@ -85,19 +85,10 @@ div.aardvark > div.loader > .pro3d-loader-refresh {
     background: rgba(255, 255, 255, 0.04);
     border: 1px solid rgba(255, 255, 255, 0.14);
     border-radius: 4px;
-    cursor: pointer;
     white-space: nowrap;
-}
-
-div.aardvark > div.loader > .pro3d-loader-refresh:hover,
-div.aardvark > div.loader > .pro3d-loader-refresh:focus-visible {
-    color: #FFFFFF;
-    border-color: #BED62F;
-    outline: none;
-}
-
-div.aardvark > div.loader > .pro3d-loader-refresh:hover svg {
-    color: #BED62F;
+    /* a label, not a control */
+    user-select: none;
+    pointer-events: none;
 }
 
 div.aardvark > div.loader > .pro3d-loader-refresh kbd {
@@ -116,7 +107,7 @@ div.aardvark > div.loader > .pro3d-loader-refresh .pro3d-loader-keys {
     color: #7A7A7A;
 }
 
-/* a render control too short for artwork and button: keep the artwork */
+/* a render control too short for artwork and hint: keep the artwork */
 @container (max-height: 320px) {
     div.aardvark > div.loader > .pro3d-loader-refresh {
         display: none;

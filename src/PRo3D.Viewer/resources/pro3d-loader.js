@@ -1,11 +1,11 @@
-/* PRo3D boot screen: a "Refresh" button under the artwork.
+/* PRo3D boot screen: a "Refresh F5" hint under the artwork.
  *
  * The loader element belongs to Aardvark.UI (resources/renderer.js,
  * Renderer.createLoader): it appends a div.loader to the render control's
  * div.aardvark, removes it once the first frame has faded in, and creates it
  * again if the connection drops. A boot screen that hangs is usually cured by
- * reloading the page, so we put a button for that into every loader that
- * appears. It does what the key it names does: reload the page.
+ * reloading the page, so every loader that appears tells the user the key
+ * for that. It is a plain label, not a button: it does nothing on click.
  *
  * Styling lives in pro3d-loader.css. See docs/LoadingScreen.md.
  */
@@ -24,29 +24,20 @@
 
     const keys = isMac ? "<kbd>Fn</kbd>+<kbd>F5</kbd>" : "<kbd>F5</kbd>";
 
-    function addButton(loader) {
+    function addHint(loader) {
         if (loader.querySelector(":scope > .pro3d-loader-refresh")) return;
 
-        const button = document.createElement("button");
-        button.type = "button";
-        button.className = "pro3d-loader-refresh";
-        button.title = "Reload PRo3D (" + (isMac ? "Fn+F5" : "F5") + ")";
-        button.innerHTML = icon + "<span>Refresh</span><span class='pro3d-loader-keys'>" + keys + "</span>";
+        const hint = document.createElement("div");
+        hint.className = "pro3d-loader-refresh";
+        hint.innerHTML = icon + "<span>Refresh</span><span class='pro3d-loader-keys'>" + keys + "</span>";
 
-        // the render control listens for pointer input on its div; keep the
-        // button's clicks from turning into camera interaction
-        for (const type of ["pointerdown", "pointerup", "mousedown", "mouseup", "click", "dblclick", "wheel"]) {
-            button.addEventListener(type, function (e) { e.stopPropagation(); });
-        }
-        button.addEventListener("click", function () { window.location.reload(); });
-
-        loader.appendChild(button);
+        loader.appendChild(hint);
     }
 
     function scan(root) {
         if (root.nodeType !== Node.ELEMENT_NODE) return;
-        if (root.matches("div.aardvark > div.loader")) addButton(root);
-        for (const loader of root.querySelectorAll("div.aardvark > div.loader")) addButton(loader);
+        if (root.matches("div.aardvark > div.loader")) addHint(root);
+        for (const loader of root.querySelectorAll("div.aardvark > div.loader")) addHint(loader);
     }
 
     function start() {
