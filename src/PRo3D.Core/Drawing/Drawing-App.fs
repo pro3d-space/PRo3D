@@ -1404,6 +1404,8 @@ module DrawingApp =
                 { model with supportingProfiles = { model.supportingProfiles with autoLineament = on } }
             | SetAutoCraterProfiles on ->
                 { model with supportingProfiles = { model.supportingProfiles with autoCrater = on } }
+            | SetProfileGroupWithParent on ->
+                { model with supportingProfiles = { model.supportingProfiles with groupWithParent = on } }
 
             | GenerateSupportingProfiles projectToSurface ->
                 let project = projectToSurface |> Option.defaultValue (fun _ -> None)
@@ -1460,21 +1462,54 @@ module DrawingApp =
                     // export. Removed and added in the same undo step.
                     let earlier = SupportingProfiles.profilesOf parent.key model.annotations
                     let before = model.annotations
-                    let after =
-                        specs |> List.fold (fun g spec ->
-                            GroupsApp.addLeafToActiveGroup (Leaf.Annotations (makeProfile spec)) false g)
-                            (GroupsApp.removeLeavesById earlier before)
+                    let parentName =
+                        if String.IsNullOrWhiteSpace parent.text then
+                            sprintf "%A %s" parent.geometry (parent.key.ToString().Substring(0, 8))
+                        else parent.text
+                    let cleared = GroupsApp.removeLeavesById earlier before
+                    let profiles = specs |> List.map (fun spec -> Leaf.Annotations (makeProfile spec))
+
+                    // With *Group* on, the parent and its profiles share a group of their own, so
+                    // many lineaments or craters stay readable in the list. A group that holds
+                    // nothing but the parent (once its earlier profiles are gone) is the one an
+                    // earlier generation made: reused, so generating again never nests deeper.
+                    let grouped =
+                        if not settings.groupWithParent then None
+                        else
+                            match GroupsApp.leafPaths cleared.rootGroup |> HashMap.tryFind parent.key with
+                            | None -> None
+                            | Some path ->
+                                let own =
+                                    match GroupsApp.tryGetNode path cleared.rootGroup with
+                                    | Some n -> not path.IsEmpty && n.leaves.Count = 1 && n.subNodes.IsEmpty
+                                    | None   -> false
+                                if own then Some (cleared, path)
+                                else GroupsApp.groupLeafWith parent.key parentName groupColor cleared
+
+                    let after, groupedIn =
+                        match grouped with
+                        | Some (g, path) ->
+                            let name =
+                                GroupsApp.tryGetNode path g.rootGroup
+                                |> Option.map (fun n -> n.name) |> Option.defaultValue parentName
+                            // after the parent, in generation order (addLeaves would put them first)
+                            let ids = profiles |> List.map (fun leaf -> leaf.id) |> IndexList.ofList
+                            let root =
+                                g.rootGroup |> GroupsApp.updateNodeAt path (fun n -> { n with leaves = IndexList.append n.leaves ids })
+                            let flat = profiles |> List.fold (fun f leaf -> HashMap.add leaf.id leaf f) g.flat
+                            { g with rootGroup = root; flat = flat }, Some name
+                        | None ->
+                            profiles |> List.fold (fun g leaf -> GroupsApp.addLeafToActiveGroup leaf false g) cleared,
+                            None
                     // adding a leaf unselected clears the single selection; the parent stays
                     // selected, so the panel keeps showing it and can generate again
                     let after = { after with singleSelectLeaf = Some parent.key }
                     // names the parent, so a message left standing after the selection moved on
                     // is not read as being about the newly selected annotation
                     let message =
-                        sprintf "%d profiles generated from %s%s" specs.Length
-                            (if String.IsNullOrWhiteSpace parent.text then
-                                sprintf "%A %s" parent.geometry (parent.key.ToString().Substring(0, 8))
-                             else parent.text)
+                        sprintf "%d profiles generated from %s%s%s" specs.Length parentName
                             (if earlier.IsEmpty then "" else sprintf ", replacing the %d from before" earlier.Count)
+                            (match groupedIn with Some name -> sprintf ", grouped in %s" name | None -> "")
                     Log.line "[Drawing] %s" message
                     { model with
                         annotations = after

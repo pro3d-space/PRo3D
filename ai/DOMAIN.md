@@ -54,7 +54,7 @@ Interactive measurement/markup placed on surfaces.
 | `src/PRo3D.Core/Drawing/Drawing-App.fs` | Drawing update/view, measurement computation |
 | `src/PRo3D.Core/Importers/AnnotationGroupsImporter.fs` | Import annotations (PRo3D v1 XML groups, plus `importSbmt`) |
 | `src/PRo3D.Core/Importers/SbmtImporter.fs` | Import SBMT (Small Body Mapping Tool) structure files — tab-separated point/ellipse catalogs, **not** GIS shapefiles. See `docs/SbmtImport.md`. |
-| `src/PRo3D.Core/Importers/PolygonCsvImporter.fs` | Import closed polygons from a body-fixed vertex CSV (`polygon_id,x,y,z`; also reads the per-point export and `pro3d-tool unproject` output), optionally snapped onto the surfaces along the sky (`CooTransformation.getUpVector`, as Sky projection); with an `image` column the key is image + id. See `docs/PolygonCsvImport.md`. |
+| `src/PRo3D.Core/Importers/PolygonCsvImporter.fs` | Import closed polygons and points from a body-fixed vertex CSV (`polygon_id,x,y,z`; an id with one row, or a file without an id column, gives points; also reads the per-point export and `pro3d-tool unproject` output), optionally snapped onto the surfaces along the sky (`CooTransformation.getUpVector`, as Sky projection); with an `image` column the key is image + id. See `docs/PolygonCsvImport.md`. |
 
 Key types:
 - **`Geometry`** — `Point` | `Line` | `Polyline` | `Polygon` | `DnS` (dip & strike) | `TT` (true thickness) | `Ellipse` | `AxisEllipse` | `Axis4PEllipse`.
@@ -139,7 +139,7 @@ Actions cover assigning bodies/frames to surfaces, observing (positioning at a t
 ## Transformations & False-Color
 
 - **`src/PRo3D.Core/TransformationApp.fs`** — per-object placement: translation, yaw/pitch/roll with a selectable `EulerMode` (6 orderings), scaling, and a `PivotMode` (`NoPivot`/`BBCenter`/`PickPivot`). Computes the full `Trafo3d` from a reference-system basis: `getReferenceSystemBasis_global`/`_local`, `calcFullTrafo`, `getNorthAndUpFromPivot`. Used by surfaces, scene objects, scale bars.
-- **`src/PRo3D.Core/VisualizationAndTFApp.fs`** + **`src/PRo3D.Base/FalseColors/`** — false-color legends and transfer functions applied to scalar layers (`FalseColorsModel`: interval, color scheme, legend). See `docs/Contour-Lines.md` and `docs/Feature-Multitexture.md`.
+- **`src/PRo3D.Core/VisualizationAndTFApp.fs`** + **`src/PRo3D.Base/FalseColors/`** — false-color legends and transfer functions applied to scalar layers (`FalseColorsModel`: interval, color scheme, legend). See `docs/Contour-Lines.md` and `docs/Feature-Multitexture.md`; the per-texture channel selection (`primaryTextureLayer` / `secondaryTextureLayer`, `TextureChannel.toTextureId`) is in `docs/TextureChannels.md`.
 
 ---
 

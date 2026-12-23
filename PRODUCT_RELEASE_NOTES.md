@@ -1,3 +1,68 @@
+## 6.5.1
+The channel shown for a multi-channel (EXR) surface layer can be chosen (primary and secondary texture).
+
+- Surfaces: **Primary Texture Channel and Secondary Texture Channel** in the surface properties choose which channel of a multi-channel (EXR) layer is shown, by index (0, 1, 2, … as the layer has; for vector layers usually X, Y, Z), e.g. of a normal or gravity vector, instead of always the first; `-` and greyed out for single-channel and DDS/TIFF layers, reset when the layer changes, saved with the scene (docs/TextureChannels.md)
+
+## 6.5.0
+The Projected Images panel is organised in four tabs; the selected image can be shown beside the main view.
+
+- Projected Images panel: **four tabs instead of a column of sections**: *Selected Image*, *Settings* (projection and instrument settings), *Images* (filters, image library, image search) and *Projected Images* (the stack); the arrow on *Selected Image* **shows the selected image in the main view, beside the panel**, so it stays in sight while you work in the other tabs (docs/ProjectedImagesPanel.md)
+
+## 6.4.14
+Picking on large OPCs is much faster; projected images can be hidden one by one or all at once (P).
+
+- Projected images: an **eye icon per Projection Stack row** hides that image without taking it off the stack, and the **eye in the stack header**, or **P** in the 3D view, hides all projections at once (like opacity 0) (#944, docs/ProjectedImageVisibility.md)
+- Picking: **a click on a part of a large OPC not picked before waits much less** - building a patch's triangles for its KdTree took 1-2.5 s and now takes about 0.1 s (1032 x 1032 test-data patch; same triangles, same picks). The log's `loading kd tree` line now times the whole load, tree file and triangles (#945, docs/KdTrees.md)
+- Picking: **fewer KdTree patches loaded per pick**: patches are tested front to back and the ones behind the nearest hit are skipped, so a cold pick no longer loads the far side of a body; results are unchanged (#945, ai/RENDERING.md)
+- Picking: **surfaces with Flip Z are picked where they are drawn** - picking placed their patches elsewhere than the rendered surface once the surface was moved or rotated, so clicks on it could miss or skip patches. Rendering, shadows and picking now share one surface placement (`SurfaceTransformations.compose`) (#945, ai/RENDERING.md)
+
+## 6.4.13
+Image Search checks every image of the Date range without downloading first, with progress; color legends in one dock.
+
+- Image Search (STAC): **with Orientation Source SPICE, every image of the Date range is checked, not only the newest 1000, and nothing is downloaded for an image that does not show the point** -- the check uses the catalog's time and instrument; only the images that show the point download their sidecars. Before, a kernel whose coverage ended before the newest 1000 images left the list empty ("no SPICE coverage") although older images in the range would have shown the point. The status line shows the progress (listing, checking pointing); the time range's listing is reused for the next points for 10 minutes, and a new pick stops it between pages (#942, docs/StacImageSearch.md#checking-before-downloading)
+- Projected images / Image Search (STAC): **a sidecar that cannot be used now says which fields it lacks** (e.g. `mbi json lacks required field(s): SUN_POSX/Y/Z, TRG_POSX/Y/Z`) instead of listing every required field (docs/StacImageSearch.md)
+- Color legends: **the legends of the main view sit side by side in one dock in the bottom-left corner**, each with a header; a legend can be closed from the view (× in its header) and neighbouring legends swapped (⇄), the order is saved with the scene; new legend for the surface color map (Ramp with a secondary texture) (#846, docs/ColorLegends.md)
+
+## 6.4.12
+Supporting profiles are grouped with their polyline or ellipse; new per-point Lineaments export preset.
+
+- Supporting profiles: **a polyline or ellipse and its generated profiles now go into a group of their own**, named after it, so long annotation lists stay readable; the new *Group* checkbox (on by default) in Properties and the drawing toolbar switches it off (#833, docs/SupportingProfiles.md)
+- Annotation export: **new preset *Lineaments, per point (along + cross track)***: every annotation, one row per point, with all generated-profile columns, so lineaments and their cross-sections are in one table; the two-file *Lineaments* preset is unchanged (#833, docs/AnnotationExport-CSV.md)
+
+## 6.4.11
+Points import from CSV; main menu lists scroll; choose the Image Search download folder.
+
+- Main menu: **menu lists no longer run off the bottom of the window** — every list of the top-left main menu (e.g. *Extras*, *Layout > Reopen Panel*) is capped to the space below it and scrolls when it is longer (docs/MainMenu.md)
+- Image Search: **choose where downloaded images go** — a *Download Directory* row under *Catalog* shows the folder the images are saved in (default: the temp folder), opens it with the folder icon and is remembered between sessions (a remembered folder that is not available at start, e.g. on an unplugged drive, falls back to the default for that session); the bin now asks first and deletes only the image folders PRo3D downloaded (docs/StacImageSearch.md)
+- Image Library and Image Search: **copy an image's file name** — a copy icon at the end of each row's name puts the file name on the clipboard (docs/MultiImageProjection.md, docs/StacImageSearch.md)
+- pro3d-tool unproject (pro3d-tool 0.7.2): **a progress line instead of a log line per row** — rows done, hits, no-hits and failures, elapsed time and time left; rows that did not resolve are summarised by status at the end (docs/Pro3DTool-Unproject.md)
+- Import Polygons / Points (CSV): **points import too** — an id with a single row becomes a point annotation, and a file without an id column (e.g. `index,x_m,y_m,z_m`, or the `pro3d-tool unproject` output) is one point per row; *Snap vertices to the surface* applies to points as well (docs/PolygonCsvImport.md)
+
+## 6.4.10
+Image Search downloads no longer go into the Image Library; Projection Stack rows can be selected.
+
+- Image Search (STAC): **downloaded images are no longer added to the Image Library** — + puts the image on the projection stack and selects it, a click on a result's name selects it; the library keeps only the imported folder. Images on the stack or selected stay when the results are cleared; the bin removes them ([StacImageSearch.md](docs/StacImageSearch.md))
+- Projected Images: **the Projection Stack's rows can be selected** — a click on a row's name selects the image (again: deselects); the selection is highlighted in the stack, the Image Library and the Image Search results alike, whichever list it was made in ([MultiImageProjection.md](docs/MultiImageProjection.md#4-build-the-stack))
+
+## 6.4.9
+Image Search finds images listed for other targets too (Other targets checkbox).
+
+- Image Search (STAC): **images listed for another body are found too** — new *Other targets* checkbox (on by default) also checks, by their pointing alone, the catalog's images of other targets in the Date range (e.g. a Didymos frame that shows Dimorphos); such a result shows the catalog's target after its name. Images whose target the loaded SPICE kernel cannot place relative to the surface's body are counted, not listed ([StacImageSearch.md](docs/StacImageSearch.md#images-of-other-targets))
+
+## 6.4.8
+Image Search: hover preview, selectable results, Distance filter that works without catalog distances, sun incidence filter again; a projection mode (whole stack, selected or top image); SPICE orientation from the instrument frame with image axes from the instrument kernel; fixes for a SPICE crash, a stuck projected image and missing distances.
+
+- Image Search (STAC): **the sun incidence filter is back**, now without ray casts — keep only the images whose sun incidence at the picked point (against the picked surface normal, sun position from the sidecar) lies in a range, default 0°–90° (daylight); each result's incidence is in its tooltip, images dropped by it are counted in the status line (*off incidence*) ([StacImageSearch.md](docs/StacImageSearch.md#sun-incidence))
+- Projected images: **no longer shaded twice under the sun**: `SunDirect` and `SunShadow` leave a projected image unshaded, like the headlight, since the photograph already shows the sun's light and shadows; the surface around it is lit as before (docs/GisView.md, docs/MultiImageProjection.md)
+- Projected images: **removing the last image from the projection stack no longer leaves it projected**. Removing a stack row under the mouse kept it as the hover preview through new searches and OPC reloads, until PRo3D was restarted (docs/MultiImageProjection.md)
+- Projected images: **Projection Settings → Projection** chooses what is projected: the *Full Stack* (as before), only the *Selected* image, or only the *First in Stack*. A hovered image shows alone in the one-image modes. Saved with the scene (docs/MultiImageProjection.md)
+- Image Search (STAC): **hovering a result projects its image**: resting on a row for 0.3 s downloads the image and previews it like a hovered library image, without adding it to the library or the stack. **Clicking a result's name selects it** (highlighted; shown under *Selected Image*). A result on the stack shows the stack icon, which removes it. The bin also removes the downloaded images from the library and the stack (docs/StacImageSearch.md)
+- Image projection: **Orientation Source *SPICE* now uses the instrument's own frame (spacecraft CK × frames kernel) and is no longer aimed at the target**, so the frames kernel's mounting, misalignment and twist are applied and pointing errors stay visible; the old behaviour (spacecraft CK only, turned onto the target centre) is kept as *SPICE, aimed at target* (`SpiceAimed`). *SPICE (instrument frame)* is now the **default orientation source**, and the dropdown shows readable labels. pro3d-tool: `--method spice` follows the viewer, `spice-aimed` gives the old one; `simulate-image` gains `--method` (`mbi`, `mbi-spice-position`, `mbi-spice-range`, `spice`/`spice-instrument`, `spice-aimed`) ([MultiImageProjection.md](docs/MultiImageProjection.md#the-frames-kernel-instrument-mounting), [Pro3DTool-SimulateImage.md](docs/Pro3DTool-SimulateImage.md))
+- Image projection: **image axes and row flip come from the instrument kernel's pixel layout** — the AFC cameras now project with flipped rows by default (*Instrument Settings › flip*; pixel (0,0) is the lower left corner), the same in the viewer and every pro3d-tool verb; `simulate-image` writes frames in that row order. *SPICE (instrument frame)* takes its image axes from the layout (falling back to the relabelling nearest the spacecraft-attitude camera when the loaded frames kernel names the axes differently — shown as a notice and as a warning in the *Projected Images* panel when the kernel is loaded). Scenes save the flip where it differs from the instrument's default ([InstrumentFieldOfView.md](docs/InstrumentFieldOfView.md#where-the-default-comes-from-the-instrument-kernels-pixel-layout))
+- Image lists (library and Image Search): **Distance and Resolution for images whose sidecar has no `TRG_POS`** come from the spacecraft–target range in SPICE at the observation time. They showed 0 km and no resolution, and an active Resolution filter hid every such image (docs/StacImageSearch.md, docs/MultiImageProjection.md)
+- Image projection and Image Search: **no more crash in SPICE** (`SPICE(BADSUBSCRIPT)` in `trcpkg`) while a search ran: the projector called SPICE under a different lock than the rest of PRo3D, so a search and the rendering could enter the (single-threaded) SPICE library at the same time. All calls now share one lock
+- Image Search (STAC): **the Distance filter no longer empties the results**. It was sent to the catalog as `hera:target_distance`, which a catalog without that property answers with nothing, whatever the range. PRo3D now applies it only itself, on the distance it computes (`TRG_POS`, else SPICE) (docs/StacImageSearch.md)
+
 ## 6.4.7
 Image Search no longer crawls on large OPCs; everything of 6.4.6 (lighting modes and light button, image time clock, UTC time field, TIFF sidecar fixes).
 

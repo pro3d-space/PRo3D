@@ -236,9 +236,9 @@ let private exportTests =
                 "the window writes the same columns in the same order"
         }
 
-        test "Boulders, Craters, Lineaments and Fractures carry the annotation metadata columns" {
+        test "Boulders, Craters, both Lineaments and Fractures carry the annotation metadata columns" {
             let meta = [ "confidence"; "comment"; "shapeModel"; "shapeModelVersion"; "projectedImages"; "shapeModelCredit" ]
-            for preset in [ ExportPreset.Boulders; ExportPreset.Craters; ExportPreset.Lineaments; ExportPreset.Fractures ] do
+            for preset in [ ExportPreset.Boulders; ExportPreset.Craters; ExportPreset.Lineaments; ExportPreset.LineamentPoints; ExportPreset.Fractures ] do
                 let schema =
                     AnnotationExportApp.update AnnotationExportModel.initial (SetPreset preset)
                     |> AnnotationExportModel.toSettings

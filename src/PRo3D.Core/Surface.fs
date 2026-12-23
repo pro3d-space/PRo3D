@@ -59,6 +59,22 @@ module SurfaceTransformations =
         
         originTrafo * rot * originTrafo.Inverse * refSysRotation.Inverse * trans * refSysRotation * spiceTrafo
     
+    /// A surface's OPC (global) space to world space, as the surface is rendered. `Trafo3d`'s
+    /// `a * b` applies `a` first: with flip Z the mirror comes first, then `fullTrafo`, then
+    /// `preTransform`. Rendering, the shadow pass and picking (boxes placed with `.Forward`,
+    /// the ray taken into the KdTree's space with `.Backward`) all go through this, so what is
+    /// picked is what is drawn. Picking used to compose its own forward and backward by hand,
+    /// and with flip Z they were not inverse to each other nor equal to the rendered one.
+    let compose (flipZ : bool) (isSketchFab : bool) (fullTrafo : Trafo3d) (preTransform : Trafo3d) =
+        if flipZ then
+            Trafo3d.Scale(1.0, 1.0, -1.0) * (fullTrafo * preTransform)
+        elif isSketchFab then
+            // TODO https://github.com/pro3d-space/PRo3D/issues/117 - whether switchYZTrafo is
+            // the right trafo here is open; it ignores fullTrafo and preTransform
+            Sg.switchYZTrafo
+        else
+            fullTrafo * preTransform
+
     let fullTrafo (surf : aval<AdaptiveSurface>) (observedSystem : aval<SpiceReferenceSystem>) (observerSystem: aval<ObserverSystem>) (refsys : AdaptiveReferenceSystem) = 
         adaptive {
             let! s = surf
@@ -82,42 +98,21 @@ module SurfaceTransformations =
         }
 module DebugKdTreesX = 
    
-    let getInvalidIndices3f (positions : V3f[]) =
-        positions |> List.ofArray |> List.mapi (fun i x -> if x.AnyNaN then Some i else None) |> List.choose id    
+    /// Indices of the positions with a NaN component, ascending.
+    let getInvalidIndices3f (positions : V3f[]) = TriangleSet.getInvalidIndices3f positions
 
-    let getTriangleSet3f (vertices:V3f[]) =
-        vertices
-        |> Seq.map(fun x -> x.ToV3d())
-        |> Seq.chunkBySize 3
-        |> Seq.filter(fun x -> x.Length = 3)
-        |> Seq.map(fun x -> Triangle3d x)
-        |> Seq.filter(fun x -> (IntersectionController.triangleIsNan x |> not)) 
-        |> Seq.toArray
-        |> TriangleSet
+    /// Consecutive vertex triples as triangles; a trailing incomplete triple and triangles with
+    /// a NaN corner are dropped.
+    let getTriangleSet3f (vertices : V3f[]) = TriangleSet.getTriangleSet3f vertices
 
-    let getTriangleSet (indices : int[]) (vertices:V3d[]) = 
-        indices 
-        |> Seq.map(fun x -> vertices.[x])
-        |> Seq.chunkBySize 3
-        |> Seq.map(fun x -> Triangle3d(x))
-        |> Seq.filter(fun x -> (IntersectionController.triangleIsNan x |> not)) 
-        |> Seq.toArray
-        |> TriangleSet
+    /// Index triples into `vertices` as triangles; triangles with a NaN corner are dropped.
+    let getTriangleSet (indices : int[]) (vertices : V3d[]) = TriangleSet.getTriangleSet indices vertices
 
+    /// The object set of a patch's KdTree: its grid's triangles, transformed by `affine`.
+    /// One pass over the grid (`TriangleSet.ofGrid`), in the order the KdTrees on disk refer to.
     let loadTriangles' (affine: Trafo3d) (araPath : string) =
-        
         let positions = araPath |> Aara.fromFile<V3f>
-                
-        let invalidIndices = getInvalidIndices3f positions.Data |> List.toArray
-        let size = positions.Size.XY.ToV2i()
-        let indices = PRo3DCSharp.ComputeIndexArray(size, invalidIndices)
-                  
-       // Log.warn "num of inv_indices: %A" invalidIndices.Length
-       // Log.warn "num of indices: %A" indices.Length
-                       
-        positions.Data 
-        |> Array.map (fun x ->  x.ToV3d() |> affine.Forward.TransformPos) 
-        |> getTriangleSet indices
+        TriangleSet.ofGrid affine (positions.Size.XY.ToV2i()) positions.Data
 
     let loadTriangles (kd : LazyKdTree) =
         
@@ -200,11 +195,14 @@ module DebugKdTreesX =
     let private loadLazyKdTree (kd : LazyKdTree) =
         let load () =
             Activity.track "kdtree" (fun () ->
+                // the whole load is what a pick waits for: the tree file and the triangles
+                let sw = Diagnostics.Stopwatch.StartNew()
                 let tree = KdTrees.loadKdtree kd.kdtreePath
-                Log.startTimed "loading kd tree: %s" kd.kdtreePath
+                let treeSeconds = sw.Elapsed.TotalSeconds
                 let triangles = kd |> loadTriangles
-                Log.stop()
                 tree.KdIntersectionTree.ObjectSet <- triangles
+                Log.line "loading kd tree: %s %.3f s (tree file %.3f s, triangles %.3f s)"
+                    kd.kdtreePath sw.Elapsed.TotalSeconds treeSeconds (sw.Elapsed.TotalSeconds - treeSeconds)
                 tree)
         let entry = loadedLazyKdTrees.GetOrAdd(kd.kdtreePath, fun _ -> LoadedKdTree(lazy (load ())))
         let tree =
@@ -292,9 +290,10 @@ type KdTreeHitInfo = {
 module SurfaceIntersection =
 
     /// OPC space (the space of the KdTree boxes and of `LazyKdTree.affine`'s output) to
-    /// world space, for one surface. The forward direction is the one
-    /// `doKdTreeIntersection` places its boxes with, so a query that walks the patch
-    /// grids directly puts the surface where picking finds it.
+    /// world space, for one surface: the rendered placement (`SurfaceTransformations.compose`).
+    /// Picking places its boxes with its forward and takes the ray into the KdTree's space with
+    /// its backward, so a query that walks the patch grids directly puts the surface where
+    /// picking finds it and where it is drawn.
     let surfaceTrafo
         (surf           : Surface)
         (refSys         : ReferenceSystem)
@@ -307,13 +306,17 @@ module SurfaceIntersection =
             | _ -> None, None
 
         let fullTrafo = TransformationApp.fullTrafo' surf.transformation refSys observedSystem observerSystem
+        SurfaceTransformations.compose surf.transformation.flipZ surf.transformation.isSketchFab fullTrafo surf.preTransform
 
-        if surf.transformation.flipZ then
-            surf.preTransform * fullTrafo * Trafo3d.Scale(1.0, 1.0, -1.0)
-        else if surf.transformation.isSketchFab then
-            Sg.switchYZTrafo
-        else
-            surf.preTransform * fullTrafo
+    /// Ray parameter where the ray enters the box (slab test); negative when the origin is
+    /// inside or the box lies behind. Only orders boxes the ray is known to hit.
+    let private rayEntryT (ray : Ray3d) (b : Box3d) : float =
+        let slab (o : float) (d : float) (lo : float) (hi : float) =
+            if d = 0.0 then (if o >= lo && o <= hi then -infinity else infinity)
+            else min ((lo - o) / d) ((hi - o) / d)
+        let o = ray.Origin
+        let d = ray.Direction
+        max (slab o.X d.X b.Min.X b.Max.X) (max (slab o.Y d.Y b.Min.Y b.Max.Y) (slab o.Z d.Z b.Min.Z b.Max.Z))
 
     /// The nearest hit of the ray on each surface `filterSurface` accepts (at most one per
     /// surface), and the updated KdTree cache. Shared by `doKdTreeIntersection` (picking: the
@@ -350,57 +353,48 @@ module SurfaceIntersection =
                 | Picking.KdTree kd ->
                     if kd.IsEmpty then Log.error "no kdtree loaded for %s" surf.name; None
                     else
-                        //if flipZ then
-                        //    return Trafo3d.Scale(scaleFactor) * Trafo3d.Scale(1.0, 1.0, -1.0) * (fullTrafo * preTransform)
-                        //else
-                        //    return Trafo3d.Scale(scaleFactor) * (fullTrafo * preTransform)
-                        let observedSystem, observerSystem =
-                            match observedSystem surf.guid, observerSystem with
-                            | Some observed, Some observer -> Some observed, Some observer
-                            | _ -> None, None
+                        // once per surface, not per box: the same for every patch. Boxes and ray
+                        // come from one trafo - the rendered one - so they are inverse to each
+                        // other and to what is drawn (they were composed apart, and with flip Z
+                        // the boxes were placed where the surface is not).
+                        let surfaceTrafo = surfaceTrafo surf refSys (observedSystem surf.guid) observerSystem
+                        let trafo = surfaceTrafo.Forward
+                        let localRay = r.Ray.Transformed(surfaceTrafo.Backward) |> FastRay3d
 
-                        let fullTrafo = TransformationApp.fullTrafo' surf.transformation refSys observedSystem observerSystem //SurfaceTransformations.fullTrafo' surf refSys
-                        // once per surface, not per box: the same for every patch
-                        let trafo =
-                            if surf.transformation.flipZ then
-                                Trafo3d.Scale(1.0, 1.0, -1.0).Forward * (fullTrafo.Forward * surf.preTransform.Forward)
-                            else if surf.transformation.isSketchFab then
-                                Sg.switchYZTrafo.Forward
-                            else
-                                (fullTrafo.Forward * surf.preTransform.Forward)
-                        let backward =
-                            if surf.transformation.flipZ then
-                                Trafo3d.Scale(1.0, 1.0, -1.0).Backward * surf.preTransform.Backward * fullTrafo.Backward
-                            else if surf.transformation.isSketchFab then
-                                Sg.switchYZTrafo.Backward
-                            else
-                                surf.preTransform.Backward * fullTrafo.Backward
-                        let localRay = r.Ray.Transformed(backward) |> FastRay3d
-
-                        //get bbs that are hit
+                        // the boxes the ray hits, front to back by where it enters them
                         let hitBoxes =
                             kd
-                            |> HashMap.toList |> List.map fst
-                            |> List.filter(fun x ->
+                            |> HashMap.toArray
+                            |> Array.choose (fun (key, _) ->
+                                let worldBox = key.Transformed(trafo)
                                 let mutable t = 0.0
-                                x.Transformed(trafo).Intersects(r.Ray, &t)
-                            )
-                        //intersect corresponding kdtrees
-                        let closestHit =
-                            hitBoxes
-                            |> List.choose(fun key ->
-                                if verboseLogging then Log.startTimed "intersection: %s; pr: %f" surf.name surf.priority.value
-                                let ray = localRay
-                                let hit, c =
-                                    kd |> DebugKdTreesX.intersectKdTrees key surf loadedKdTrees ray
-                                if verboseLogging then Log.stop()
-                                loadedKdTrees <- c
-                                hit |> Option.map (fun (h, s) ->
-                                    { hit = h; surface = s; hitBBox = key; sgSurface = sgSurf }
-                                )
-                            )
-                            |> List.sortBy(fun info -> info.hit.RayHit.T)
-                            |> List.tryHead
+                                if worldBox.Intersects(r.Ray, &t) then Some (rayEntryT r.Ray worldBox, key)
+                                else None)
+                            |> Array.sortBy fst
+                        // Intersect front to back and stop once the nearest hit lies before the
+                        // next box's entry: no later box can hold a nearer hit, so its KdTree
+                        // need not be loaded. Same result as testing every box, but a ray
+                        // through a body no longer loads the patches on its far side, which
+                        // thrashed the KdTree budget during Image Search (each lazy load is
+                        // a whole patch from disk). Localray and ray share the parameter t.
+                        let mutable closestHit : Option<KdTreeHitInfo> = None
+                        let mutable i = 0
+                        while i < hitBoxes.Length
+                              && (match closestHit with
+                                  | Some best -> best.hit.RayHit.T >= fst hitBoxes.[i]
+                                  | None -> true) do
+                            let key = snd hitBoxes.[i]
+                            if verboseLogging then Log.startTimed "intersection: %s; pr: %f" surf.name surf.priority.value
+                            let hit, c =
+                                kd |> DebugKdTreesX.intersectKdTrees key surf loadedKdTrees localRay
+                            if verboseLogging then Log.stop()
+                            loadedKdTrees <- c
+                            match hit, closestHit with
+                            | Some (h, _), Some best when best.hit.RayHit.T <= h.RayHit.T -> ()
+                            | Some (h, s), _ ->
+                                closestHit <- Some { hit = h; surface = s; hitBBox = key; sgSurface = sgSurf }
+                            | None, _ -> ()
+                            i <- i + 1
 
                         closestHit
                 | Picking.PickMesh pm -> Log.error "no kdtree loaded for %s" surf.name; None

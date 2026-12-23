@@ -29,8 +29,8 @@ The drawing toolbar can generate the profiles for you as soon as you finish an a
 
 | Drawing | Tick in the toolbar | The toolbar then also shows |
 |---|---|---|
-| Polyline | **Lineament profiles** | placement, spacing or count, length, start, end |
-| AxisEllipse | **Crater profiles** | the directions |
+| Polyline | **Lineament profiles** | placement, spacing or count, length, start, end, group |
+| AxisEllipse | **Crater profiles** | the directions, group |
 
 ![The drawing toolbar with Lineament profiles ticked, placing 4 profiles by count](images/supportingProfiles-toolbar.png)
 
@@ -42,14 +42,15 @@ While the box is ticked, every polyline gets its profiles when you press **Enter
 
 ### Where the profiles go
 
-- **Group:** the active group.
+- **Group:** with **Group** ticked (the default), the polyline or ellipse and its profiles move into a **group of their own**, named after it (its label, or its type and the first 8 characters of its id), inside the group it was in. With many lineaments or craters, each one then folds away in the annotation list. Unticked, the profiles go into the active group and the parent stays where it is.
+- **Generating again keeps the group.** If the parent already sits alone in its group (the group an earlier generation made), the new profiles go there, so no group is nested inside another. Profiles generated before this setting existed are grouped when you generate them again.
 - **Name:** `p<label of the polyline or ellipse>_<number>`, e.g. `pCraterA_0`, `pCraterA_1`, …. When the parent has no label, the first 8 characters of its id stand in for it.
-- **Appearance:** the group's default colour and the drawing tool's current thickness. Their labels are switched off; *Show text* in a profile's properties brings one back.
+- **Appearance:** the active group's default colour (a new group gets it too) and the drawing tool's current thickness. Their labels are switched off; *Show text* in a profile's properties brings one back.
 - **Sampling:** each profile is draped onto the surface like a hand-drawn *Sky* line, using the toolbar's **Sampling** distance at the moment you generate. Change that first for denser or coarser profiles.
 - **Selection:** the polyline or ellipse stays selected, so you can generate again with other settings.
 - **Generating again replaces.** Generating again for the same polyline or ellipse replaces its earlier profiles; the message says how many it replaced. Each crater or lineament therefore has one set of profiles, and the export never mixes two.
 - **Editing an ellipse takes its profiles along.** Moving or reshaping an ellipse in *Edit Annotation* lays its profiles across it again, in the directions they had, keeping each profile's name, group and colour; if one cannot follow, the edit is refused ([EllipseAnnotations.md](EllipseAnnotations.md#editing-an-ellipse)). Editing a polyline does not regenerate its lineament profiles.
-- **Undo:** one **Ctrl+Z** undoes one generation: the new profiles go, and any it replaced come back.
+- **Undo:** one **Ctrl+Z** undoes one generation: the new profiles go, any it replaced come back, and the groups are as they were.
 
 **All or nothing:** if one profile cannot be built, typically because one of its ends would hang off the edge of the mesh, **no** profiles are created, and the message says which one failed. Shorten the length or move away from the edge, then generate again.
 
@@ -64,6 +65,7 @@ While the box is ticked, every polyline gets its profiles when you press **Enter
 | Count | ByCount only: the number of profiles on the polyline. |
 | Length (m) | Total length of every profile, centred on the polyline. |
 | At start / At end | Whether there is a profile at the polyline's first / last point. |
+| Group | Put the polyline and its profiles into a group of their own (on by default; also for ellipses). See [Where the profiles go](#where-the-profiles-go). |
 
 Where the profiles land on a polyline *S* metres long:
 
@@ -97,7 +99,7 @@ How a polyline profile sits on the line:
 
 ## Exporting: craters and lineaments with their profiles
 
-**Annotations → Export…** has two presets for this. Each writes **two CSV files** in one go:
+**Annotations → Export…** has two presets for this. Each writes **two CSV files** in one go (for a single per-point file with lineaments and profiles together, see [Along and cross track in one file](#along-and-cross-track-in-one-file)):
 
 | Preset | Main file `<name>.csv` | Profiles file `<name>_profiles.csv` |
 |---|---|---|
@@ -114,6 +116,16 @@ Steps:
 4. Press **Export…** and choose the file name for the main file. The profiles file is written next to it, with `_profiles` added to the name.
 
 Both presets export **all** ellipses or lines in the scene, visible or not. A profile goes into the profiles file when its parent is in the main file, wherever the profile sits in the annotation tree. If none of the exported annotations has profiles, the profiles file contains only its header row, and the export window says so.
+
+### Along and cross track in one file
+
+The preset **Lineaments, per point (along + cross track)** writes the same data as **one** CSV file instead, for analysing measurements along a lineament and across it together:
+
+- **One row per point of every annotation:** the polyline's points (along track) and its profiles' points (cross track), with all point attributes. Other annotations in the scene are included too, because annotation types is *all*.
+- **Every Generated profile column is on.** On a profile's rows, `parentKey` is the `key` of its polyline and `profileStation` says where along it the profile crosses. On the polyline's own rows, these columns are empty.
+- **No `_profiles.csv`:** the profiles are already rows of the file.
+
+Filter the rows by `parentKey` to get all profiles of one lineament, and take the rows whose `key` equals that `parentKey` for the lineament itself. Columns: [AnnotationExport-CSV.md](AnnotationExport-CSV.md#lineaments-per-point).
 
 ### How profiles are tied to their crater or lineament
 
@@ -186,4 +198,5 @@ Every column of both files is described in [AnnotationExport-CSV.md](AnnotationE
 - **What a profile remembers.** Each generated profile stores its parent, index, direction, azimuth and station in the scene file. These are fixed when the profile is generated: moving a profile's points afterwards does not update them. Older PRo3D releases load scenes with generated profiles fine; they show them as plain lines.
 - **Importing annotations** (*Annotations → Import*) keeps profiles tied to their crater or lineament. The imported annotations get new ids, and the links move with them.
 - **Deleting the parent** leaves its profiles in place. They are no longer exported with *Craters* or *Lineaments*, because their parent is gone.
-- **Settings and the two toolbar checkboxes** reset to their defaults when PRo3D restarts: spacing 10 m, count 5, length 20 m, both ends on, compass directions, auto-generation off.
+- **Settings and the two toolbar checkboxes** reset to their defaults when PRo3D restarts: spacing 10 m, count 5, length 20 m, both ends on, compass directions, grouping on, auto-generation off.
+- **Groups are ordinary groups.** The group made for a lineament or crater can be renamed, moved, hidden or deleted like any other; the profiles still know their parent through `parentKey`, not through the group.

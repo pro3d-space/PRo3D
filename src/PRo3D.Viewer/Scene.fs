@@ -384,13 +384,15 @@ module SceneLoader =
                 layout = LayoutApp.notify "Projected Images" message m.layout }
         | Some dir ->
             let pending = gisApp.projectedImageList.pendingStack
+            let pendingHidden = gisApp.projectedImageList.pendingHidden
             let restored =
                 // one unreadable file or sidecar must not fail the whole scene load
                 try
                     let images =
                         PRo3D.ImageMapping.ProjectedImageListApp.update
                             gisApp.projectedImageList (PRo3D.ImageMapping.ProjectedImageListMessage.LoadImagesDir dir)
-                    Ok (PRo3D.ImageMapping.ProjectedImageListModel.restoreStack pending images)
+                    let images, missing = PRo3D.ImageMapping.ProjectedImageListModel.restoreStack pending images
+                    Ok (PRo3D.ImageMapping.ProjectedImageListModel.restoreHidden pendingHidden images, missing)
                 with e -> Result.Error e
             match restored with
             | Result.Error e ->

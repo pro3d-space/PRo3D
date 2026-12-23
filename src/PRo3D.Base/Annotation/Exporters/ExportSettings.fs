@@ -96,6 +96,9 @@ type ExportPreset =
     /// one row per polyline, plus a second file with the profiles generated from them,
     /// one row per point (#833)
     | Lineaments        = 9
+    /// one file, one row per point of every annotation: the polylines (along track) and their
+    /// profiles (cross track) side by side, tied together by the profile columns (#833)
+    | LineamentPoints   = 10
 
 /// Immutable snapshot handed to the record builder and the writers. Contains no
 /// adaptive types and no reference to the surface model, so it can live in
@@ -136,8 +139,8 @@ module ExportPreset =
 
     let all =
         [ ExportPreset.Custom; ExportPreset.QgisFeatures; ExportPreset.AnnotationTable
-          ExportPreset.Profile; ExportPreset.Boulders; ExportPreset.Craters; ExportPreset.Lineaments; ExportPreset.Fractures
-          ExportPreset.AttitudePlanes; ExportPreset.ContinuousGeoJson ]
+          ExportPreset.Profile; ExportPreset.Boulders; ExportPreset.Craters; ExportPreset.Lineaments
+          ExportPreset.LineamentPoints; ExportPreset.Fractures; ExportPreset.AttitudePlanes; ExportPreset.ContinuousGeoJson ]
 
     let label (preset : ExportPreset) =
         match preset with
@@ -151,6 +154,7 @@ module ExportPreset =
         | ExportPreset.Fractures         -> "Fractures (segments)"
         | ExportPreset.Craters           -> "Craters (ellipses + profiles)"
         | ExportPreset.Lineaments        -> "Lineaments (polylines + profiles)"
+        | ExportPreset.LineamentPoints   -> "Lineaments, per point (along + cross track)"
         | _                              -> string preset
 
 module ExportTypeFilter =
@@ -221,10 +225,15 @@ module AnnotationExportSettings =
           AnnotationField.ShapeModel; AnnotationField.ShapeModelVersion
           AnnotationField.ProjectedImages; AnnotationField.ShapeModelCredit ]
 
-    let profileFields =
-        [ AnnotationField.Key; AnnotationField.Text; AnnotationField.SurfaceName
-          AnnotationField.ParentKey; AnnotationField.ProfileIndex; AnnotationField.ProfileDirection
+    /// Where a generated profile came from: every field of the window's *Generated profile*
+    /// section, empty for any other annotation.
+    let profileLinkFields =
+        [ AnnotationField.ParentKey; AnnotationField.ProfileIndex; AnnotationField.ProfileDirection
           AnnotationField.ProfileAzimuth; AnnotationField.ProfileStation ]
+
+    let profileFields =
+        [ AnnotationField.Key; AnnotationField.Text; AnnotationField.SurfaceName ]
+        @ profileLinkFields
 
     /// A preset only pre-fills the settings; every individual control stays
     /// editable afterwards (which flips the preset back to `Custom`).
@@ -331,6 +340,27 @@ module AnnotationExportSettings =
                       AnnotationField.Length; AnnotationField.WayLength; AnnotationField.Bearing
                       AnnotationField.GroupPath ]
                     @ metadataFields }
+        | ExportPreset.LineamentPoints ->
+            // Every annotation, one row per point, in one file: the polylines give the
+            // along-track rows, their profiles the cross-track ones, and parentKey /
+            // profileStation tie each profile row to its polyline (empty on the polyline's
+            // own rows). No second file: it is a per-annotation feature.
+            { settings with
+                format           = ExportFormat.Csv
+                granularity      = ExportGranularity.PerPoint
+                scope            = ExportScope.All
+                typeFilter       = ExportTypeFilter.All
+                coordinates      = CoordinateMode.Both
+                longitude        = LongitudeConvention.Native
+                useSampledPoints = true
+                // in enum order, which is the order the export window writes them in
+                annotationFields =
+                    [ AnnotationField.Key; AnnotationField.Text; AnnotationField.SurfaceName
+                      AnnotationField.Geometry; AnnotationField.Length; AnnotationField.WayLength
+                      AnnotationField.Bearing; AnnotationField.GroupPath ]
+                    @ profileLinkFields
+                    @ metadataFields
+                pointFields      = AnnotationFields.allPointFields }
         | ExportPreset.Fractures ->
             // One row per segment. Ellipses have no clicked-to-clicked segments and
             // produce no rows, so no type filter is needed.

@@ -188,6 +188,18 @@ module OrientationSource =
         | ProjectionMethod.SpiceAimed -> "SPICE, aimed at target"
         | other -> string other
 
+/// What is projected (Projection Settings -> Projection). Saved with the scene as its
+/// number (GisApp "projectionStackMode"); a scene without it is FullStack.
+/// - FullStack: every stack image, the top one wins where they overlap; a hovered
+///   image is previewed on top.
+/// - Selected: only the selected image; a hovered image is shown instead while hovered.
+/// - FirstInStack: only the stack's top image; a hovered image is shown instead while
+///   hovered.
+type ProjectionStackMode =
+    | FullStack = 0
+    | Selected = 1
+    | FirstInStack = 2
+
 /// Where a STAC item keeps the files a projection needs. `mbi` and `image` are
 /// what the projection reads; the statistics sidecar and the overview are optional.
 type StacAssets =
@@ -224,12 +236,13 @@ type StacCheck =
     | Unresolved of string
 
 /// What the image lists show of a catalog result, from its downloaded metadata --
-/// computed like a library image's (ImageFilter.valuesOf), so both lists agree.
+/// computed like a library image's (ImageFilter.valuesOfWith, with the surface's body
+/// as the fallback target, which a library import does not have).
 type StacImageValues =
     {
         /// INSTRUME (and camera system), as the library shows it
         instrument : string
-        /// distance to the target's centre, km (|TRG_POS|); 0 when unknown
+        /// distance to the target's centre, km: |TRG_POS|, else the SPICE range; 0 when unknown
         distanceKm : float
         /// ground resolution at the target's centre, m/px
         resolution : Option<float>
@@ -247,6 +260,10 @@ type StacCandidate =
         check      : StacCheck
         /// from the downloaded metadata; None until the candidate is checked
         values     : Option<StacImageValues>
+        /// Some: the catalog lists the item for another body (its targets, or "no
+        /// target" for an item naming none), found by pointing alone
+        /// (StacSearchModel.includeOtherTargets). None: listed for the scene body.
+        otherTarget : Option<string>
     }
 
 /// The sortable columns of the image lists (library and Image Search).
@@ -287,8 +304,11 @@ type StacDropped =
         /// the first reason, as an example
         reason           : Option<string>
         /// outside the panel's shared filters (ImageFilter), checked on the downloaded
-        /// metadata. (Was the sun incidence filter, disabled for now.)
+        /// metadata
         outsideFilters   : int
+        /// outside the sun incidence range at the picked point
+        /// (StacSearchModel.incidenceMin/Max)
+        outsideIncidence : int
         /// listed in red: the footprint matched, the pointing did not resolve
         unresolvedListed : int
         /// not checkable because the loaded SPICE kernel does not cover the image's
@@ -298,14 +318,23 @@ type StacDropped =
     }
 
 module StacDropped =
-    let none = { count = 0; reason = None; outsideFilters = 0; unresolvedListed = 0; noSpiceCoverage = 0 }
+    let none = { count = 0; reason = None; outsideFilters = 0; outsideIncidence = 0; unresolvedListed = 0; noSpiceCoverage = 0 }
+
+/// What a search does before its checks (StacSearchStatus.Preparing).
+type StacPreparation =
+    | Listing
+    | Prechecking
 
 type StacSearchStatus =
     | Idle
     /// waiting for the server
     | Searching
-    /// the server found `matched` items; `checked` of them are checked so far
-    | Checking of matched : int * checked : int * StacListing
+    /// before the checks: the catalog's pages coming in (Listing), then every
+    /// listed item's pointing checked from its catalog entry (Prechecking, see
+    /// StacSearch.run); `progress` of `total` so far
+    | Preparing of StacPreparation * progress : int * total : int
+    /// the server found `matched` items; `progress` of them are checked so far
+    | Checking of matched : int * progress : int * StacListing
     /// `matched` is how many items the server found, `kept` how many survive the
     /// local check that the point really projects into the image (and the
     /// shared filters); the list shows at most StacSearchModel.maxResults
@@ -372,11 +401,26 @@ type StacSearchModel =
         /// 0 = sun overhead, 90 = sun on the horizon.
         incidenceMin : float
         incidenceMax : float
+        /// also check the items the catalog lists for other bodies (or none), by
+        /// their pointing: an image of another target can still show this body
+        includeOtherTargets : bool
+        /// how many of the listed items are of other targets (includeOtherTargets);
+        /// the status line tells them apart from the footprint hits
+        otherTargetsListed : int
         query        : Option<StacQueryPoint>
         status       : StacSearchStatus
         candidates   : IndexList<StacCandidate>
-        /// item ids whose files are being downloaded
+        /// item ids whose files are being downloaded (for +, a selection or a hover
+        /// preview)
         downloading  : HashSet<string>
+        /// item id -> the image its download became (ProjectedImageListModel.stacImages:
+        /// a hover preview, or selected / on the stack). An id whose image has gone
+        /// since (the bin) is not found by tryFind.
+        fetched      : HashMap<string, Guid>
+        /// items to put on the stack once their download finishes (+ clicked)
+        addWhenFetched : HashSet<string>
+        /// the item to select once its download finishes (its name clicked)
+        selectWhenFetched : Option<string>
         /// the result row under the mouse: its frustum and footprint are drawn like
         /// a hovered library image's (from the sidecar the check downloaded)
         hovered      : Option<string>
@@ -389,6 +433,12 @@ type StacSearchModel =
         sort         : Option<ImageSortKey * bool>
         /// the results' Images fold is unfolded
         imagesExpanded : bool
+        /// the folder the user chose for downloads (the Download Directory row); the
+        /// files go into it, one folder per item (StacSearch.itemDirectory). Remembered
+        /// between sessions, not saved with the scene.
+        downloadDirectory : string
+        /// the trash icon's confirmation dialog is open
+        confirmClearCache : bool
     }
 
 module StacSearchModel =
@@ -410,8 +460,9 @@ module StacSearchModel =
             System.IO.Path.Combine(System.Environment.GetFolderPath System.Environment.SpecialFolder.ApplicationData, "Pro3D", "stac.json")
         | path -> path
 
-    /// (url, user); empty strings for what is not known
-    let remembered () : string * string =
+    /// The remembered fields: "url", "user", "downloadDirectory"; empty strings for
+    /// what is not known
+    let private rememberedFields () : Map<string, string> =
         try
             let f = rememberedFile
             if System.IO.File.Exists f then
@@ -420,21 +471,78 @@ module StacSearchModel =
                     match doc.RootElement.TryGetProperty name with
                     | true, v when v.ValueKind = System.Text.Json.JsonValueKind.String -> v.GetString().Trim()
                     | _ -> ""
-                field "url", field "user"
-            else "", ""
-        with _ -> "", ""
+                Map.ofList [ "url", field "url"; "user", field "user"; "downloadDirectory", field "downloadDirectory" ]
+            else Map.empty
+        with _ -> Map.empty
+
+    let private rememberedField (name : string) =
+        rememberedFields () |> Map.tryFind name |> Option.defaultValue ""
+
+    /// (url, user); empty strings for what is not known
+    let remembered () : string * string =
+        rememberedField "url", rememberedField "user"
+
+    /// The remembered download directory; empty when none was chosen
+    let rememberedDownloadDirectory () = rememberedField "downloadDirectory"
+
+    /// Rewrites the file with these fields changed; the others stay.
+    let private rememberFields (changes : list<string * string>) =
+        let fields =
+            changes |> List.fold (fun (m : Map<string, string>) (k, v) -> Map.add k v m) (rememberedFields ())
+        let f = rememberedFile
+        System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName f) |> ignore
+        let json = System.Text.Json.JsonSerializer.Serialize(fields |> Map.toSeq |> dict)
+        System.IO.File.WriteAllText(f, json)
 
     /// After a successful connect: this URL, and the user if one signed in (else the
     /// remembered user stays).
     let remember (url : string) (user : Option<string>) =
         try
-            let _, previousUser = remembered ()
-            let user = user |> Option.defaultValue previousUser
-            let f = rememberedFile
-            System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName f) |> ignore
-            let json = System.Text.Json.JsonSerializer.Serialize(dict [ "url", url.Trim(); "user", user ])
-            System.IO.File.WriteAllText(f, json)
+            let user = user |> Option.map (fun u -> [ "user", u ]) |> Option.defaultValue []
+            rememberFields (("url", url.Trim()) :: user)
         with e -> Log.warn "[STAC] could not remember the catalog: %s" e.Message
+
+    /// The Download Directory the user chose: the next session starts with it.
+    let rememberDownloadDirectory (dir : string) =
+        try rememberFields [ "downloadDirectory", dir.Trim() ]
+        with e -> Log.warn "[STAC] could not remember the download directory: %s" e.Message
+
+    /// Where downloads go unless the user chose otherwise: %TEMP%/PRo3D/stac (where
+    /// they went before the Download Directory existed).
+    let defaultDownloadDirectory () =
+        System.IO.Path.Combine(System.IO.Path.GetTempPath(), "PRo3D", "stac")
+
+    /// The folder exists (or can be made) and takes files: a probe file is written
+    /// and deleted again.
+    let private isWritableDirectory (dir : string) =
+        try
+            System.IO.Directory.CreateDirectory dir |> ignore
+            let probe = System.IO.Path.Combine(dir, sprintf ".pro3d-probe-%s" (System.Guid.NewGuid().ToString "N"))
+            System.IO.File.WriteAllText(probe, "")
+            System.IO.File.Delete probe
+            true
+        with _ -> false
+
+    /// The Download Directory at start: the remembered one, if it is a usable path
+    /// and the folder is there (or can be made) and writable -- else the default, so
+    /// a folder on a drive that is gone (an unplugged USB stick) does not fail every
+    /// download; the Download Directory row then shows the default. The remembered
+    /// folder stays remembered: the next session uses it again once it is back.
+    let initialDownloadDirectory () =
+        let dir = rememberedDownloadDirectory ()
+        let isPath =
+            dir <> "" && (try System.IO.Path.IsPathRooted dir && System.IO.Path.GetFullPath dir <> "" with _ -> false)
+        if not isPath then defaultDownloadDirectory ()
+        elif isWritableDirectory dir then dir
+        else
+            Log.warn "[STAC] the download directory %s is not available; using %s for this session" dir (defaultDownloadDirectory ())
+            defaultDownloadDirectory ()
+
+    /// This session's Download Directory: where StacSearch downloads to, and what every
+    /// new panel model starts with (create), so a scene load or a new scene keeps the
+    /// folder chosen in this session. The only copy besides the model's field; set it
+    /// through StacSearch.setDownloadRoot.
+    let mutable sessionDownloadDirectory = initialDownloadDirectory ()
 
     /// The Catalog field at start: PRO3D_STAC_URL when set (tests, scripted runs), else
     /// the last catalog that connected.
@@ -461,16 +569,27 @@ module StacSearchModel =
             // daylight only
             incidenceMin = 0.0
             incidenceMax = 90.0
+            includeOtherTargets = true
+            otherTargetsListed = 0
             query        = None
             status       = Idle
             candidates   = IndexList.empty
             downloading  = HashSet.empty
+            fetched      = HashMap.empty
+            addWhenFetched = HashSet.empty
+            selectWhenFetched = None
             hovered      = None
             connection   = Disconnected
             lastUser     = snd (remembered ())
             sort         = None
             imagesExpanded = true
+            downloadDirectory = sessionDownloadDirectory
+            confirmClearCache = false
         }
+
+    /// A new panel's search, for a new or loaded scene: `initial` (a value, made at
+    /// start), with the Download Directory of this session.
+    let create () = { initial with downloadDirectory = sessionDownloadDirectory }
 
 module ProjectedImages =
     /// Upper bound on how many images can be projected at once. Sizes the
@@ -712,10 +831,20 @@ module ImageFilter =
             time       : DateTime
         }
 
-    let valuesOf ((mbi, tif) : PRo3D.Core.InstrumentMetadata.ParsedMetadata) : Values =
+    /// `valuesOf`, with the body that stands in for a TARGET SPICE cannot place (the
+    /// surface's body, as for the projection), when the caller knows it.
+    let valuesOfWith (fallbackBody : Option<string>) ((mbi, tif) : PRo3D.Core.InstrumentMetadata.ParsedMetadata) : Values =
+        // |TRG_POS|; a sidecar without it (zero) gets the range from SPICE at the
+        // observation time, as the SPICE orientation sources place the camera -- else
+        // the Distance shows 0 and Resolution none, and an active Resolution filter
+        // hides every such image
         let distance =
             match mbi with
-            | Some mbi -> mbi.targetPos.Length
+            | Some mbi when mbi.targetPos.Length > 0.0 -> mbi.targetPos.Length
+            | Some mbi ->
+                let targets = Option.toList mbi.target @ Option.toList fallbackBody
+                PRo3D.SPICE.InstrumentProjection.trySpiceDistanceKm mbi.instrument targets mbi.obs_date
+                |> Option.defaultValue 0.0
             | None -> 0.0
         // curated: instrument, plus the camera system when the statistics sidecar
         // declares one and it adds information
@@ -736,6 +865,11 @@ module ImageFilter =
             phaseAngle = mbi |> Option.bind (fun mbi -> ProjectedImageModel.phaseAngleOf mbi.sunPos mbi.targetPos)
             time       = match mbi with Some mbi -> mbi.obs_date | None -> DateTime.MinValue
         }
+
+    /// The values of an image from its metadata alone (no surface body known: a TARGET
+    /// SPICE cannot place leaves the distance unknown).
+    let valuesOf (metadata : PRo3D.Core.InstrumentMetadata.ParsedMetadata) : Values =
+        valuesOfWith None metadata
 
     /// `passes` for metadata values.
     let passesValues (b : Bounds) (v : Values) =
@@ -766,6 +900,21 @@ module ImageFilter =
                 instruments  = HashSet.empty }
         | ToggleExpanded -> { f with expanded = not f.expanded }
 
+/// The tabs of the Projected Images panel, left to right. See docs/ProjectedImagesPanel.md.
+[<RequireQualifiedAccess>]
+type ProjectedImagesTab =
+    /// the selected image's 2D preview and properties; can be shown beside the main view
+    | SelectedImage
+    /// Projection Settings and Instrument Settings
+    | Settings
+    /// Filters, the Image Library and the Image Search (STAC)
+    | Images
+    /// the projection stack
+    | ProjectedImages
+
+module ProjectedImagesTab =
+    let all = [ ProjectedImagesTab.SelectedImage; ProjectedImagesTab.Settings; ProjectedImagesTab.Images; ProjectedImagesTab.ProjectedImages ]
+
 [<ModelType>]
 type ProjectedImageListModel =
     {
@@ -785,9 +934,31 @@ type ProjectedImageListModel =
         /// wins. Holds ids into `images`, so sorting the library leaves it
         /// alone. Never longer than ProjectedImages.maxCount.
         stack                : IndexList<Guid>
-        /// Library or stack entry under the mouse. Previewed on top of the
-        /// stack and given a footprint; see ProjectedImageListModel.effectiveStack.
+        /// Stack images switched off with their eye icon: they stay in the stack (and
+        /// keep their place) but are not projected. Only ids in `stack`. Saved with the
+        /// scene as file names (GisApp "projectedImagesHidden").
+        /// See docs/ProjectedImageVisibility.md.
+        hiddenInStack        : HashSet<Guid>
+        /// Hidden file names read from a scene, waiting for the library like
+        /// `pendingStack` (restoreStack). Empty otherwise.
+        [<NonAdaptive>]
+        pendingHidden        : list<string>
+        /// All projections switched off (the stack header's eye icon, P in the 3D view):
+        /// nothing is projected, in every projection mode, hover previews included --
+        /// like opacity 0. Not saved.
+        projectionsHidden    : bool
+        /// Library, stack or STAC result entry under the mouse. Previewed on top of
+        /// the stack and given a footprint; see ProjectedImageListModel.effectiveStack.
         hoveredImage         : Option<Guid>
+        /// Images downloaded from the Image Search (STAC): hover previews, and those
+        /// selected or put on the stack (+ or a click on the result's name). Never in
+        /// the library (`images`), never saved. Found by tryFind like library images,
+        /// so they render, select and edit the same. Kept while their result is listed,
+        /// or while they are on the stack, selected or hovered
+        /// (ProjectedImageListApp.pruneStacImages).
+        stacImages           : HashMap<Guid, ProjectedImageModel>
+        /// What is projected: the whole stack, the selected image or the stack's top.
+        projectionMode       : ProjectionStackMode
         /// A stack row being dragged; its drop position is previewed by
         /// effectiveStack. None when no drag is in progress.
         stackDrag            : Option<StackDrag>
@@ -835,6 +1006,12 @@ type ProjectedImageListModel =
         /// the warning the panel shows under its info bar. Not saved; checked whenever a
         /// kernel is loaded.
         frameKernelWarning   : Option<string>
+        /// The panel's open tab. Not saved.
+        panelTab             : ProjectedImagesTab
+        /// The Selected Image tab's arrow is on: its content is shown in the main view,
+        /// along the edge next to the docked panels, while the Projected Images panel is
+        /// in the window layout -- so it can be looked at next to the other tabs. Not saved.
+        selectedImageDetached : bool
     }
 
 module ProjectedImageListModel =
@@ -851,11 +1028,18 @@ module ProjectedImageListModel =
     let replaceImages (images : seq<ProjectedImageModel>) (m : ProjectedImageListModel) : IndexList<ProjectedImageModel> =
         IndexList.append m.images (IndexList.ofSeq images) |> IndexList.skip m.images.Count
 
+    /// A library image, else a downloaded STAC image (stacImages).
     let tryFind (id : Guid) (m : ProjectedImageListModel) =
-        m.images |> IndexList.tryFind (fun _ i -> i.id = id)
+        match m.images |> IndexList.tryFind (fun _ i -> i.id = id) with
+        | Some i -> Some i
+        | None -> HashMap.tryFind id m.stacImages
 
     let isInStack (id : Guid) (m : ProjectedImageListModel) =
         m.stack |> IndexList.exists (fun _ i -> i = id)
+
+    /// A stack image switched off with its eye icon (hiddenInStack).
+    let isHidden (id : Guid) (m : ProjectedImageListModel) =
+        HashSet.contains id m.hiddenInStack
 
     /// `stack` with `id` moved to `position` (0 = bottom, clamped): removed, then
     /// inserted, so the entries between the old and the new place shift by one.
@@ -871,6 +1055,8 @@ module ProjectedImageListModel =
     /// The image the projection is focused on -- the dragged stack row, else the
     /// hovered row -- and the opacity factor for every *other* layer
     /// (ProjectedImages.fadeFor*). None: nothing faded.
+    /// A hidden stack image is no focus: it is not projected, so fading the others
+    /// toward it would only dim the surface.
     let stackFocus (m : ProjectedImageListModel) : Option<Guid * float> =
         match m.stackDrag with
         | Some d -> Some (d.image, ProjectedImages.fadeForStackFocus)
@@ -878,6 +1064,7 @@ module ProjectedImageListModel =
             m.hoveredImage |> Option.map (fun id ->
                 if isInStack id m then id, ProjectedImages.fadeForStackFocus
                 else id, ProjectedImages.fadeForLibraryFocus)
+        |> Option.filter (fun (id, _) -> not (isHidden id m))
 
     /// What actually gets projected: the stack, plus the hovered image on top
     /// as a preview when it is not already part of the stack (D4). Hovering an
@@ -887,17 +1074,41 @@ module ProjectedImageListModel =
     /// the layer you see.
     /// While a stack row is dragged, the stack is shown as it would be after the
     /// drop (live preview); cancelling the drag simply clears stackDrag.
+    ///
+    /// projectionMode Selected / FirstInStack project one image only: the hovered
+    /// one while something is hovered (and no stack row is dragged), else the
+    /// selected image / the top of the (drag-previewed) stack.
+    ///
+    /// Visibility (docs/ProjectedImageVisibility.md): projectionsHidden projects
+    /// nothing at all; hidden stack images (hiddenInStack) are left out of the
+    /// stack modes -- FirstInStack shows the topmost *visible* one -- but Selected
+    /// still projects the selected image, which was picked explicitly.
     let effectiveStack (m : ProjectedImageListModel) : IndexList<Guid> =
         let committed =
             match m.stackDrag with
             | Some { image = id; target = Some p } -> moveInStack id p m.stack
             | _ -> m.stack
-        let stack =
-            match m.hoveredImage with
-            | Some h when not (isInStack h m) -> committed |> IndexList.add h
-            | _ -> committed
-        let overflow = stack.Count - ProjectedImages.maxCount
-        if overflow > 0 then stack |> IndexList.skip overflow else stack
+        let committed = committed |> IndexList.filter (fun id -> not (isHidden id m))
+        let solo (fallback : Option<Guid>) =
+            let shown =
+                match m.stackDrag, m.hoveredImage with
+                // a hidden stack row stays hidden while hovered, in every mode
+                | None, Some h when not (isHidden h m) -> Some h
+                | _ -> fallback
+            match shown with
+            | Some id -> IndexList.single id
+            | None -> IndexList.empty
+        match m.projectionMode with
+        | _ when m.projectionsHidden -> IndexList.empty
+        | ProjectionStackMode.Selected -> solo m.selectedImage
+        | ProjectionStackMode.FirstInStack -> solo (committed |> IndexList.tryLast)
+        | _ ->
+            let stack =
+                match m.hoveredImage with
+                | Some h when not (isInStack h m) -> committed |> IndexList.add h
+                | _ -> committed
+            let overflow = stack.Count - ProjectedImages.maxCount
+            if overflow > 0 then stack |> IndexList.skip overflow else stack
 
     let private fileKey (path : string) = (System.IO.Path.GetFileName path).ToLowerInvariant()
 
@@ -934,12 +1145,50 @@ module ProjectedImageListModel =
         let stack = ids |> List.rev |> List.truncate ProjectedImages.maxCount |> IndexList.ofList
         { m with stack = stack; pendingStack = [] }, List.rev missing
 
+    /// The hidden stack images as file names, bottom -> top -- what a scene stores
+    /// (GisApp "projectedImagesHidden"). A stack still waiting for its folder passes
+    /// its pending names through, like stackFileNames.
+    let hiddenFileNames (m : ProjectedImageListModel) : list<string> =
+        if not m.pendingStack.IsEmpty then m.pendingHidden
+        else
+            m.stack
+            |> IndexList.toList
+            |> List.choose (fun id ->
+                if isHidden id m then tryFind id m |> Option.map (fun i -> System.IO.Path.GetFileName i.texture)
+                else None)
+
+    /// Hides the stack images named in a scene, after restoreStack rebuilt the stack
+    /// (matched like restoreStack: exactly, else case-insensitively). Names that are
+    /// not on the stack are ignored; pendingHidden is consumed.
+    let restoreHidden (names : list<string>) (m : ProjectedImageListModel) : ProjectedImageListModel =
+        let onStack =
+            m.stack
+            |> IndexList.toList
+            |> List.choose (fun id -> tryFind id m |> Option.map (fun i -> i, id))
+        let exact =
+            onStack |> List.map (fun (i, id) -> System.IO.Path.GetFileName i.texture, id) |> HashMap.ofList
+        let byKey =
+            onStack |> List.map (fun (i, id) -> fileKey i.texture, id) |> HashMap.ofList
+        let hidden =
+            names
+            |> List.choose (fun name ->
+                match HashMap.tryFind name exact with
+                | Some id -> Some id
+                | None -> HashMap.tryFind (fileKey name) byKey)
+            |> HashSet.ofList
+        { m with hiddenInStack = hidden; pendingHidden = [] }
+
     let initial : ProjectedImageListModel = {
         images = IndexList.Empty;
         imageDirectory = None;
         pendingStack = [];
         stack = IndexList.Empty;
+        hiddenInStack = HashSet.empty;
+        pendingHidden = [];
+        projectionsHidden = false;
         hoveredImage = None;
+        stacImages = HashMap.empty;
+        projectionMode = ProjectionStackMode.FullStack;
         stackDrag = None;
         selectedImage = None;
         previewExpanded = true;
@@ -963,7 +1212,14 @@ module ProjectedImageListModel =
         stacSearch = StacSearchModel.initial
         instrumentFovs = InstrumentFov.defaults
         frameKernelWarning = None
+        panelTab = ProjectedImagesTab.Images
+        selectedImageDetached = false
     }
+
+    /// The panel of a new or loaded scene: `initial`, with this session's Download
+    /// Directory (StacSearchModel.create). Use this, not `initial`, wherever a scene's
+    /// model is built, or the panel shows the folder of the session's start.
+    let create () = { initial with stacSearch = StacSearchModel.create () }
 
 type ImageMessage =
     | SetCustomMin of float
@@ -972,6 +1228,8 @@ type ImageMessage =
     | SetColorMap of ColorMap
     | ToggleFalseColor
     | ToggleFalseColorLegend
+    /// shows/hides the legend; sent by the close button in the render view's legend dock
+    | SetFalseColorLegend of bool
     | SetEXRChannel of Channel
     | BrightnessContrastMessage of BrightnessContrastAction
     | Empty
@@ -983,24 +1241,38 @@ type StacSearchMessage =
     | SetTimeTo       of string
     | SetIncidenceMin of float
     | SetIncidenceMax of float
+    /// StacSearchModel.includeOtherTargets on/off
+    | ToggleIncludeOtherTargets
     /// The viewer's STAC worker started searching this point. The Query*
     /// messages below carry the search's `seq` and are dropped once a newer
     /// search has started.
     | QueryStarted  of StacQueryPoint
+    /// Progress before the checks: the catalog's pages, then the pre-check
+    /// (StacSearchStatus.Preparing).
+    | QueryProgress of seq : int * StacPreparation * progress : int * total : int
     /// The server's answer, every candidate still Checking, and how many items
     /// it matched.
-    | QueryListed   of seq : int * array<StacCandidate> * matched : int * StacListing
+    | QueryListed   of seq : int * array<StacCandidate> * matched : int * StacListing * otherTargets : int
     /// One candidate checked. None: the point is not in that image (or hidden
     /// in it), so the candidate goes.
     | QueryChecked  of seq : int * itemId : string * Option<StacCheck> * Option<StacImageValues>
     /// All candidates checked (and those dropped as unresolvable), or the search failed.
     | QueryFinished of seq : int * Result<StacDropped, string>
-    /// Download a candidate's files and put it on top of the projection stack.
+    /// Download a candidate's files, select it and put it on top of the projection
+    /// stack (not into the library).
     /// The download is started by the Viewer (it owns the worker); this model
     /// only tracks that it is running.
     | Fetch         of itemId : string
-    /// Download finished: the local image path, or why it failed.
+    /// Download finished: the local image path, or why it failed. Becomes a
+    /// stacImages entry: selected (and on the stack) when + or the name asked for
+    /// it, else a hover preview.
     | FetchFinished of itemId : string * Result<string, string>
+    /// A click on a result's name: select its image (downloaded first if needed;
+    /// not into the library, not on the stack); the selected one again deselects.
+    | SelectCandidate of itemId : string
+    /// The mouse rested on a result row (the Viewer's dwell timer): download its
+    /// image to preview it, if the row is still hovered.
+    | PreviewDue of itemId : string
     | ClearResults
     /// The result row under the mouse, or None.
     | HoverCandidate of itemId : Option<string>
@@ -1015,8 +1287,15 @@ type StacSearchMessage =
     | CancelSignIn
     /// A connection attempt's answer, with the user it was made for.
     | ConnectFinished of user : Option<string> * StacProbe
-    /// Delete the downloaded files (%TEMP%\PRo3D\stac). Done by the Viewer.
+    /// The trash icon: asks first (the confirmation dialog)
     | ClearCache
+    /// The dialog's Delete: deletes PRo3D's item folders in the download
+    /// directory. The files are deleted by the Viewer.
+    | ConfirmClearCache
+    | CancelClearCache
+    /// The Download Directory button: downloads go into this folder from now on
+    /// (remembered by the Viewer).
+    | SetDownloadDirectory of string
     /// Fly to a checked result's projector, from its downloaded metadata (the
     /// Viewer frames it; GisApp moves the scene time to its epoch).
     | FlyToCandidate of itemId : string
@@ -1033,6 +1312,11 @@ type ProjectedImageListMessage =
     | SelectImage of Guid
     | TogglePreviewExpanded
     | TogglePropertiesExpanded
+    /// Open a tab of the panel.
+    | SetPanelTab of ProjectedImagesTab
+    /// The Selected Image tab's arrow: show its content beside the main view, or back
+    /// in the panel.
+    | ToggleSelectedImageDetached
     | ToggleLibraryExpanded
     | LoadImagesDir of string
     | ImageMessage of Guid * ImageMessage
@@ -1040,6 +1324,12 @@ type ProjectedImageListMessage =
     /// already in the stack or the stack is at ProjectedImages.maxCount.
     | AddToStack of Guid
     | RemoveFromStack of Guid
+    /// A stack row's eye icon: stop / resume projecting this stack image; it keeps
+    /// its place in the stack (hiddenInStack).
+    | ToggleHiddenInStack of Guid
+    /// The stack header's eye icon and P in the 3D view: switch every projection
+    /// off / on (projectionsHidden).
+    | ToggleProjectionsHidden
     /// Move a stack entry to the given position, 0 = bottom. Clamped.
     | MoveInStack of Guid * int
     /// Drag & drop in the stack panel: a row starts being dragged ...
@@ -1055,6 +1345,10 @@ type ProjectedImageListMessage =
     /// Mouse entered/left a library or stack row; drives the preview layer and
     /// the footprint. None on leave.
     | HoverImage of Option<Guid>
+    /// The mouse left the whole panel: no row is hovered (also one that vanished
+    /// under the mouse, which never gets its mouseleave).
+    | ClearHover
+    | SetProjectionMode of ProjectionStackMode
     /// Frame this image's footprint. Handled by the Viewer (it owns the camera
     /// animation), not by ProjectedImageListApp.update.
     | FlyToImage of Guid

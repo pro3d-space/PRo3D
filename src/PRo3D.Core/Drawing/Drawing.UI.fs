@@ -68,6 +68,7 @@ module UI =
     let private profileAtEndTooltip      = "A profile at the polyline's last point"
     let private profileLengthTooltip     = "Profile length (m), centred on the polyline"
     let private profileDirectionsTooltip = "Compass: N-S, NE-SW, E-W, NW-SE (needs a reference body). MajorAxis: major, +45°, minor, +135°"
+    let private profileGroupTooltip      = "Put the annotation and its profiles into a group of their own, named after the annotation"
 
     let viewAnnotationToolsHorizontal (paletteFile : string) (planet : aval<Planet>) (model:AdaptiveDrawingModel) =
         let geometryTooltip (i : Geometry) : string =
@@ -192,6 +193,8 @@ module UI =
                               |> UI.wrapToolTip DataPosition.Bottom profileAtStartTooltip
                         yield Html.Layout.boxH [ GuiEx.iconCheckBoxSet profiles.atEnd SetProfileAtEnd; text "end" ]
                               |> UI.wrapToolTip DataPosition.Bottom profileAtEndTooltip
+                        yield Html.Layout.boxH [ GuiEx.iconCheckBoxSet profiles.groupWithParent SetProfileGroupWithParent; text "group" ]
+                              |> UI.wrapToolTip DataPosition.Bottom profileGroupTooltip
                 | Geometry.AxisEllipse | Geometry.Axis4PEllipse | Geometry.Ellipse ->
                     let! on = profiles.autoCrater
                     yield Html.Layout.boxH [ div [style "font-weight:bold"] [text "Crater profiles:"] ]
@@ -200,6 +203,8 @@ module UI =
                     if on then
                         yield Html.Layout.boxH [ Html.SemUi.dropDown profiles.ellipseMode SetProfileEllipseMode ]
                               |> UI.wrapToolTip DataPosition.Bottom profileDirectionsTooltip
+                        yield Html.Layout.boxH [ GuiEx.iconCheckBoxSet profiles.groupWithParent SetProfileGroupWithParent; text "group" ]
+                              |> UI.wrapToolTip DataPosition.Bottom profileGroupTooltip
                 | _ -> ()
             //  yield Html.Layout.boxH [ Html.SemUi.dropDown model.semantic SetSemantic ]
             }
@@ -490,7 +495,7 @@ module UI =
                 button [clazz "ui tiny button pro3d-generate-profiles"; onClick (fun _ -> GenerateSupportingProfiles None)] [
                     text "Generate profiles"
                 ]
-                |> UI.wrapToolTip DataPosition.Bottom "Adds Sky lines to the active group; all or none, one undo step"
+                |> UI.wrapToolTip DataPosition.Bottom "Adds Sky lines, grouped with the annotation (or to the active group with Group off); all or none, one undo step"
             ]
 
         let content =
@@ -515,12 +520,16 @@ module UI =
                                                |> UI.wrapToolTip DataPosition.Bottom profileAtStartTooltip ]
                         Html.row "At end:"   [ GuiEx.iconCheckBoxSet s.atEnd SetProfileAtEnd
                                                |> UI.wrapToolTip DataPosition.Bottom profileAtEndTooltip ]
+                        Html.row "Group:"    [ GuiEx.iconCheckBoxSet s.groupWithParent SetProfileGroupWithParent
+                                               |> UI.wrapToolTip DataPosition.Bottom profileGroupTooltip ]
                     ]
                     yield generate
                 | Some (Geometry.AxisEllipse | Geometry.Axis4PEllipse | Geometry.Ellipse) ->
                     yield Html.table [
                         Html.row "Directions:" [ Html.SemUi.dropDown s.ellipseMode SetProfileEllipseMode
                                                  |> UI.wrapToolTip DataPosition.Bottom profileDirectionsTooltip ]
+                        Html.row "Group:"      [ GuiEx.iconCheckBoxSet s.groupWithParent SetProfileGroupWithParent
+                                                 |> UI.wrapToolTip DataPosition.Bottom profileGroupTooltip ]
                     ]
                     yield generate
                 | _ ->

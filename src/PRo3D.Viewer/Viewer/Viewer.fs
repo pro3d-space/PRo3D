@@ -2461,7 +2461,16 @@ module ViewerApp =
                     let m = { m with shiftFlag = true}
                     Log.line "[Viewer] ShiftFlag %A" m.shiftFlag
                     m
-                | Aardvark.Application.Keys.C -> 
+                // P: every image projection off / on, like the Projection Stack header's
+                // eye icon (docs/ProjectedImageVisibility.md)
+                | Aardvark.Application.Keys.P when not m.ctrlFlag ->
+                    let gis = m.scene.gisApp
+                    let list =
+                        PRo3D.ImageMapping.ProjectedImageListApp.update
+                            gis.projectedImageList PRo3D.ImageMapping.ProjectedImageListMessage.ToggleProjectionsHidden
+                    { m with scene = { m.scene with gisApp = { gis with projectedImageList = list } } }
+                    |> logScreen 2000 (if list.projectionsHidden then "projections hidden (P shows them)" else "projections shown")
+                | Aardvark.Application.Keys.C ->
                     Log.line "[Viewer] reset orbit to center"
                     let c   = m.scene.config
                     let ref = m.scene.referenceSystem
@@ -3059,11 +3068,21 @@ module ViewerApp =
                 | Result.Ok filter -> (stacWorker mailbox).Rerun filter
                 | Result.Error _ -> ()
             | Gis.GisAppAction.ProjectedImageListMessage (PRo3D.ImageMapping.ProjectedImageListMessage.StacMessage stac) ->
-                match stac with
-                | PRo3D.ImageMapping.StacSearchMessage.Fetch itemId when not (HashSet.contains itemId downloadingBefore) && HashSet.contains itemId stacAfter.downloading ->
-                    match gisApp.projectedImageList.stacSearch.candidates |> IndexList.tryFind (fun _ c -> c.itemId = itemId) with
+                // a download the model just asked for (+, a click on the name, a hover
+                // preview: Fetch, SelectCandidate, PreviewDue) runs on the worker
+                let started = HashSet.difference stacAfter.downloading downloadingBefore
+                for itemId in started do
+                    match stacAfter.candidates |> IndexList.tryFind (fun _ c -> c.itemId = itemId) with
                     | Some c -> (stacWorker mailbox).Fetch(itemId, c.assets)
                     | None -> ()
+                match stac with
+                // the mouse entered a row whose image is not here yet: preview it after a short rest
+                | PRo3D.ImageMapping.StacSearchMessage.HoverCandidate (Some itemId)
+                    when stacAfter.hovered = Some itemId
+                         && (PRo3D.ImageMapping.ProjectedImageListApp.stacImage itemId gisApp.projectedImageList).IsNone
+                         && not (HashSet.contains itemId stacAfter.downloading)
+                         && PRo3D.ImageMapping.StacSearchModel.isConnected stacAfter ->
+                    (stacWorker mailbox).PreviewAfter itemId
                 // the connection: the attempts run on the worker, off this thread
                 | PRo3D.ImageMapping.StacSearchMessage.Connect when stacAfter.connection = PRo3D.ImageMapping.Connecting && stacBefore.connection <> PRo3D.ImageMapping.Connecting ->
                     (stacWorker mailbox).Connect(stacAfter.serverUrl, None)
@@ -3081,7 +3100,8 @@ module ViewerApp =
                 | PRo3D.ImageMapping.StacSearchMessage.SetTimeFrom _
                 | PRo3D.ImageMapping.StacSearchMessage.SetTimeTo _
                 | PRo3D.ImageMapping.StacSearchMessage.SetIncidenceMin _
-                | PRo3D.ImageMapping.StacSearchMessage.SetIncidenceMax _ ->
+                | PRo3D.ImageMapping.StacSearchMessage.SetIncidenceMax _
+                | PRo3D.ImageMapping.StacSearchMessage.ToggleIncludeOtherTargets ->
                     // a changed filter searches the last point again; a filter that
                     // does not parse waits for the next pick, which reports it
                     match PRo3D.GIS.StacSearch.filterOf stacAfter gisApp.projectedImageList.filter with
@@ -3090,9 +3110,15 @@ module ViewerApp =
                 // cleared results: the running search must not refill them
                 | PRo3D.ImageMapping.StacSearchMessage.ClearResults ->
                     (stacWorker mailbox).Cancel()
-                | PRo3D.ImageMapping.StacSearchMessage.ClearCache ->
+                | PRo3D.ImageMapping.StacSearchMessage.ConfirmClearCache ->
                     // file deletion off the update thread; the next search downloads anew
                     Threading.Tasks.Task.Run(fun () -> PRo3D.GIS.StacSearch.clearCache ()) |> ignore
+                // another download folder: new downloads go there, the next session
+                // starts with it; a running search would download into the old one
+                | PRo3D.ImageMapping.StacSearchMessage.SetDownloadDirectory _ when stacAfter.downloadDirectory <> stacBefore.downloadDirectory ->
+                    PRo3D.GIS.StacSearch.setDownloadRoot stacAfter.downloadDirectory
+                    PRo3D.ImageMapping.StacSearchModel.rememberDownloadDirectory stacAfter.downloadDirectory
+                    (stacWorker mailbox).Cancel()
                 | _ -> ()
             | _ -> ()
 
@@ -3227,7 +3253,7 @@ module ViewerApp =
             | ViewerAction.SaveScene _
             | ViewerAction.SaveAs _                          -> Some "scene file"
             | ViewerAction.AnnotationExportMessage _         -> Some "exporting annotations"
-            | ViewerAction.PolygonImportMessage (PolygonImportAction.ImportFiles _) -> Some "importing polygons"
+            | ViewerAction.PolygonImportMessage (PolygonImportAction.ImportFiles _) -> Some "importing polygons and points"
             | ViewerAction.DrawingMessage
                 (DrawingAction.ColorByCategoryMessage
                     ColorByCategoryAction.ResampleSurface)   -> Some "sampling surface"

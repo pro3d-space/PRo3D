@@ -226,11 +226,15 @@ module GisAppJson =
                 // a scene without the field predates it: it had the camera light (Headlight)
                 lightingMode |> Option.map enum<LightingMode> |> Option.defaultValue LightingMode.Headlight
             let! (windingCorrection : Option<bool>) = Json.tryRead "windingCorrection"
+            // additive: what is projected (whole stack, selected, top of stack); absent = FullStack
+            let! (projectionStackMode : Option<int>) = Json.tryRead "projectionStackMode"
             // additive: only the folder is stored; the images themselves are
             // re-imported from it when the scene is applied (SceneLoader.updateGisApp)
             let! (imageDirectory : Option<string>) = Json.tryRead "projectedImagesDirectory"
             // additive: stack file names bottom -> top, mapped back to the re-imported images
             let! (stackFiles : Option<list<string>>) = Json.tryRead "projectedImagesStack"
+            // additive: the stack images switched off with their eye icon (file names)
+            let! (hiddenFiles : Option<list<string>>) = Json.tryRead "projectedImagesHidden"
             // additive: the instruments whose field of view the scene changed
             let! (fovs : Option<list<InstrumentFovJson>>) = Json.tryRead "instrumentFovs"
             let fovs = fovs |> Option.defaultValue [] |> List.choose InstrumentFovJson.toOverride
@@ -247,11 +251,18 @@ module GisAppJson =
                 cameraFollowsSource    = Option.defaultValue true cameraFollowsSource
                 spiceKernelLoadSuccess = false
                 projectedImageList        =
-                    { ProjectedImageListModel.initial with
+                    { ProjectedImageListModel.create () with
                         lightingMode = lightingMode
                         windingCorrection = Option.defaultValue false windingCorrection
+                        // a value this release does not know (a newer scene): the full stack
+                        projectionMode =
+                            projectionStackMode
+                            |> Option.map enum<ProjectionStackMode>
+                            |> Option.filter (fun m -> Enum.IsDefined(typeof<ProjectionStackMode>, m))
+                            |> Option.defaultValue ProjectionStackMode.FullStack
                         imageDirectory = imageDirectory
                         pendingStack = Option.defaultValue [] stackFiles
+                        pendingHidden = Option.defaultValue [] hiddenFiles
                         instrumentFovs = InstrumentFov.withOverrides fovs }
                 showMarkers            = Option.defaultValue false showMarkers
 
@@ -278,6 +289,9 @@ type GisApp with
             // a property of the scene's OPCs, so it travels with the scene (and into
             // PRo3D.Snapshots) like the lighting mode
             do! Json.write "windingCorrection"       x.projectedImageList.windingCorrection
+            // what is projected; travels with the scene (and into PRo3D.Snapshots) like
+            // the lighting mode. Older releases ignore the key.
+            do! Json.write "projectionStackMode"     (int x.projectedImageList.projectionMode)
             // new key, written only when set: older releases ignore it
             match x.projectedImageList.imageDirectory with
             | Some dir -> do! Json.write "projectedImagesDirectory" dir
@@ -285,6 +299,11 @@ type GisApp with
             let stackFiles = ProjectedImageListModel.stackFileNames x.projectedImageList
             if not stackFiles.IsEmpty then
                 do! Json.write "projectedImagesStack" stackFiles
+            // new key, written only when a stack image is hidden: older releases ignore it
+            // (and project every stack image). The global switch is not saved.
+            let hiddenFiles = ProjectedImageListModel.hiddenFileNames x.projectedImageList
+            if not hiddenFiles.IsEmpty then
+                do! Json.write "projectedImagesHidden" hiddenFiles
             // new key, written only when an instrument differs from its kernel default or its default row flip
             let fovOverrides =
                 x.projectedImageList.instrumentFovs

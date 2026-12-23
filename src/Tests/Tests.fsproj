@@ -26,10 +26,12 @@
     <Compile Include="GeologicalMapPersistenceTests.fs" />
     <Compile Include="TransformationScalingTest.fs" />
     <Compile Include="ColorByCategoryColorTest.fs" />
+    <Compile Include="ColorLegendDockTest.fs" />
     <Compile Include="SpiceTests.fs" />
     <Compile Include="HeraSpiceTests.fs" />
     <Compile Include="FakeStacCatalog.fs" />
     <Compile Include="StacSearchTests.fs" />
+    <Compile Include="StacProjectionLiveTest.fs" />
     <Compile Include="SbmtImportAlignmentTest.fs" />
     <Compile Include="PolygonCsvImportTests.fs" />
     <None Include="data\AF2_0CO72A_250311T025652_1B.mbi.json" />
@@ -46,6 +48,7 @@
     <Compile Include="DidymosProjectionSpiceTest.fs" />
     <None Include="RemoteApi.rest" />
     <Compile Include="TriangleSetTests.fs" />
+    <Compile Include="SurfacePickingTrafoTests.fs" />
     <Compile Include="FillInvariants.fs" />
     <Compile Include="RegionInvariants.fs" />
     <Compile Include="PolygonFillTests.fs" />

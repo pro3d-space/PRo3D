@@ -18,6 +18,8 @@ The UI is implemented in https://github.com/pro3d-space/PRo3D/blob/045bafa5b167a
 Datatypes for transfer functions is found in base: https://github.com/pro3d-space/PRo3D/blob/features/multitexture/src/PRo3D.Base/Multitexturing.fs
 The controls can be found in the surface properties when selecting a surface. 
 
+For multi-channel (EXR) layers, the **Primary Texture Channel** and **Secondary Texture Channel** drop-downs select which channel index (0, 1, 2, …; for most three-channel layers X, Y, Z) is shown; they show `-` and are greyed out for single-channel and DDS/TIFF layers, see [TextureChannels.md](TextureChannels.md).
+
 ![image](https://github.com/pro3d-space/PRo3D/assets/513281/35f16a45-1f50-43ac-bdb6-311e9d826fb5)
 
 ## Data & Rendering
