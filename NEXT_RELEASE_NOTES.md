@@ -14,3 +14,4 @@ release folds them into `PRODUCT_RELEASE_NOTES.md`.
   and an empty list (docs/Build-Deploy-System.md).
 
 ## Pending
+- Render views: **PRo3D boot screen instead of the Aardvark splash**: while a render view connects it shows the PRo3D logo on the viewer's own background, a "powered by Aardvark" credit, a hint naming the key that reloads the page, and a thin progress bar (#789, docs/LoadingScreen.md)
