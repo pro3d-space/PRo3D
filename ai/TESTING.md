@@ -172,12 +172,14 @@ is the shape to copy.
   control focuses itself on `mouseenter`. Pressing Control in the same tick as the
   move sends the keydown to whatever had focus before (typically the other page),
   so the click is taken as navigation: no pick, no annotation, no error anywhere.
-- **Neither `litFraction` nor `streamLive` rejects the loading splash.**
-  `litFraction` measures the centre of the frame, which is where the bright
-  AARDVARK banner sits; `streamLive` expects the splash to be black in the corners,
-  but the render div's own background is `#222222`, above its threshold, so it
-  reports "live" as soon as the DOM exists. An unloaded view scores as lit and
-  stable. Gate on the splash colour too (`drawing.ts:settled`, `splashFraction`).
+- **No pixel test rejects the loading splash — ask the DOM.** The boot screen is
+  a `div.loader` overlay styled like the viewer (`#222222` background, artwork in
+  the centre, docs/LoadingScreen.md), and `litFraction` measures the centre of the
+  frame, exactly where that artwork sits: an unloaded view scores as lit and
+  stable. Gate on `loaderGone` / `liveShot` (`src/pro3d.ts`), which check that the
+  loader is gone and the render control has faded in, before and after the shot.
+  `drawing.ts:settled` additionally rejects the stock splash by its colour
+  (`splashFraction`).
 - **Don't pace picking with fixed sleeps.** The first pick on a patch loads its
   KdTree from disk (~4.5 s each), later ones hit the cache in milliseconds. PRo3D
   ignores input while it intersects, so a click sent too early is silently
@@ -257,8 +259,8 @@ camera 136 m from a body that needs ~199 m to fit the field of view.
 **2. A readiness gate must not be brightness-based.** `litFraction` can never be
 satisfied by a body that is mostly unobserved, so the probe waits out its whole
 timeout on a frame that was correct all along. Ask instead whether anything
-differs from the clear colour (`drawingSurface`). `streamLive` samples corners
-and has the same blind spot.
+differs from the clear colour (`drawingSurface`), after `loaderGone` says the
+boot screen is gone.
 
 **3. `settled()` throws on timeout.** It used to fall through to
 `page.screenshot()`, so a probe that never saw the body published a loading

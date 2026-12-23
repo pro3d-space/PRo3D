@@ -12,8 +12,10 @@ npm install
 npm run generate          # rewrites the resource in place
 ```
 
-`npm install` also pulls a Playwright browser (`npx playwright install chromium`
-if it is missing); the script uses it to crop the logo and encode it as JPEG.
+`npm run generate` needs only Node: it crops the logo with `pngjs` and encodes it
+as JPEG with `jpeg-js`. Playwright is used solely by `extract-aardvark-mark.mjs`
+(below), to measure the silhouette's bounding box in a real browser; run
+`npx playwright install chromium` before that if the browser is missing.
 
 ## What it builds from
 
